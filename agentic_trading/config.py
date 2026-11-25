@@ -175,6 +175,8 @@ class ExecutionConfig:
     symbol_allowlist: list[str] = field(default_factory=list)   # empty -> data.universe
     audit_log_path: str = str(_REPO_ROOT / "reports" / "orders.jsonl")
     kill_switch_file: str = str(_REPO_ROOT / "STOP_TRADING")
+    live_state_path: str = str(_REPO_ROOT / "reports" / "live_state.json")
+    paper_state_path: str = ""               # optional JSON persistence for PaperBroker
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "ExecutionConfig":
@@ -222,6 +224,9 @@ class BacktestRunConfig:
     risk_free_rate: float = 0.04
     periods_per_year: float = 365.0       # crypto trades every day
     allow_short: bool = False
+    trade_at: str = "close"               # "close" | "next_open"
+    context_bars: int | None = None       # None -> full prefix; int -> sliding window
+    intrabar_stops: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BacktestRunConfig":
@@ -233,7 +238,8 @@ class BacktestRunConfig:
         return BacktestConfig(
             initial_cash=self.initial_cash, fee_bps=self.fee_bps,
             slippage_bps=self.slippage_bps, allow_short=self.allow_short,
-            warmup_bars=self.warmup_bars,
+            warmup_bars=self.warmup_bars, trade_at=self.trade_at,
+            context_bars=self.context_bars, intrabar_stops=self.intrabar_stops,
         )
 
 

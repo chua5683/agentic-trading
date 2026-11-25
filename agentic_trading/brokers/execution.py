@@ -134,10 +134,14 @@ class ExecutionEngine:
         self.data_cfg = data_cfg
         self._clock = clock
         self.journal = journal if journal is not None else AuditJournal(cfg.audit_log_path)
-        self._day = None
+        self._day = self._now().date()
         self.orders_today = 0
         self.notional_today = 0.0
         self._last_snapshot: AccountSnapshot | None = None
+        # Persisted order identity tracking: client_order_id -> latest OrderStatus.value.
+        self._known_orders: dict[str, str] = {}
+        self._broker_order_ids: dict[str, str] = {}
+        self._hydrate_from_journal()
 
     # -- public API ---------------------------------------------------------
     def sync_from_broker(self) -> AccountSnapshot:
@@ -149,6 +153,67 @@ class ExecutionEngine:
     @property
     def last_snapshot(self) -> AccountSnapshot | None:
         return self._last_snapshot
+
+    def reconcile_orders(self, limit: int = 50) -> list[OrderResult]:
+        """Reconcile any non-terminal or UNKNOWN journalled orders against the broker.
+
+        Matches by ``client_order_id`` or ``broker_order_id``, appends an
+        ``order_reconciliation`` record to the audit journal whenever a status
+        changes, and updates internal idempotency tracking.  Never raises on
+        broker errors.
+        """
+        unresolved = {
+            cid: status
+            for cid, status in self._known_orders.items()
+            if status in (
+                OrderStatus.PENDING.value,
+                OrderStatus.SUBMITTED.value,
+                OrderStatus.PARTIALLY_FILLED.value,
+                OrderStatus.UNKNOWN.value,
+            )
+        }
+        if not unresolved:
+            return []
+
+        try:
+            broker_orders = self.broker.list_orders(limit=limit) or []
+        except Exception as exc:  # noqa: BLE001 - reconciliation is best-effort
+            log.warning("order reconciliation failed to list broker orders: %s", exc)
+            return []
+
+        by_client_id = {o.client_order_id: o for o in broker_orders if o.client_order_id}
+        by_broker_id = {o.broker_order_id: o for o in broker_orders if o.broker_order_id}
+        now = self._now()
+        reconciled: list[OrderResult] = []
+
+        for cid, prev_status in unresolved.items():
+            matched = by_client_id.get(cid)
+            if matched is None:
+                bid = self._broker_order_ids.get(cid)
+                if bid:
+                    matched = by_broker_id.get(bid)
+            if matched is None:
+                continue
+            new_status = matched.status.value
+            if matched.broker_order_id:
+                self._broker_order_ids[cid] = matched.broker_order_id
+            if new_status != prev_status:
+                self._known_orders[cid] = new_status
+                reconciled.append(matched)
+                try:
+                    self.journal.record({
+                        "event": "order_reconciliation",
+                        "engine": "execution",
+                        "ts": now.isoformat(),
+                        "broker": str(getattr(self.broker, "name", "unknown")),
+                        "client_order_id": cid,
+                        "previous_status": prev_status,
+                        "status": new_status,
+                        "result": self._order_result_dict(matched),
+                    })
+                except OSError:
+                    log.error("AUDIT JOURNAL WRITE FAILED during reconciliation for %s", cid)
+        return reconciled
 
     def execute(self, decision: PortfolioDecision) -> OrderResult | None:
         """Turn one decision into at most one order.
@@ -227,6 +292,30 @@ class ExecutionEngine:
                     checks["live_gate"] = {"ok": False, "reasons": send_blocks}
                 else:
                     checks["live_gate"] = {"ok": True, "reasons": []}
+
+                # ---- 5b. idempotency gate: never resend a known order ------
+                prior_status = self._known_orders.get(client_order_id)
+                if prior_status in (
+                    OrderStatus.PENDING.value,
+                    OrderStatus.SUBMITTED.value,
+                    OrderStatus.PARTIALLY_FILLED.value,
+                    OrderStatus.FILLED.value,
+                    OrderStatus.UNKNOWN.value,
+                ):
+                    checks["idempotency"] = {
+                        "ok": False,
+                        "client_order_id": client_order_id,
+                        "existing_status": prior_status,
+                    }
+                    blocks.append(
+                        f"duplicate client_order_id {client_order_id!r} already recorded "
+                        f"with status={prior_status!r}; reconcile instead of resending"
+                    )
+                else:
+                    checks["idempotency"] = {
+                        "ok": True,
+                        "client_order_id": client_order_id,
+                    }
 
             # ---- 6. size against live account + quote ----------------------
             if not blocks and action is not Action.HOLD:
@@ -438,6 +527,7 @@ class ExecutionEngine:
         try:
             result = self.broker.submit_order(order)
         except AgenticTradingError as exc:
+            self._known_orders[client_order_id] = OrderStatus.UNKNOWN.value
             result = OrderResult(
                 client_order_id=client_order_id,
                 status=OrderStatus.UNKNOWN,
@@ -452,6 +542,7 @@ class ExecutionEngine:
             return order, result, "error"
         except Exception as exc:  # noqa: BLE001
             log.exception("broker.submit_order raised unexpectedly")
+            self._known_orders[client_order_id] = OrderStatus.UNKNOWN.value
             result = OrderResult(
                 client_order_id=client_order_id,
                 status=OrderStatus.UNKNOWN,
@@ -467,6 +558,9 @@ class ExecutionEngine:
             # Defence in depth: a broker that refuses to go live (Robinhood
             # MCP broker without live=True) still cannot produce a live order.
             return order, result, "preview"
+        self._known_orders[client_order_id] = result.status.value
+        if result.broker_order_id:
+            self._broker_order_ids[client_order_id] = result.broker_order_id
         return order, result, "submitted"
 
     # -- guardrail helpers --------------------------------------------------
@@ -666,7 +760,7 @@ class ExecutionEngine:
             "message": result.message,
         }
 
-    # -- clock --------------------------------------------------------------
+    # -- clock & journal hydration ------------------------------------------
     def _now(self) -> datetime:
         now = self._clock() if self._clock is not None else _utcnow()
         if now.tzinfo is None:
@@ -679,3 +773,91 @@ class ExecutionEngine:
             self._day = today
             self.orders_today = 0
             self.notional_today = 0.0
+
+    @staticmethod
+    def _parse_event_date(raw_ts: Any):
+        if not isinstance(raw_ts, str) or not raw_ts.strip():
+            return None
+        text = raw_ts.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).date()
+
+    def _hydrate_from_journal(self) -> None:
+        """Restore today's live order/notional caps and known order IDs from disk.
+
+        Dry-run previews never count toward hydrated live caps, so previewing
+        before going live cannot burn the real-money budget, while real
+        submitted/UNKNOWN orders survive process restarts.
+        """
+        try:
+            events = self.journal.replay()
+        except OSError:
+            return
+        if not events:
+            return
+
+        active_statuses = {
+            OrderStatus.PENDING.value,
+            OrderStatus.SUBMITTED.value,
+            OrderStatus.PARTIALLY_FILLED.value,
+            OrderStatus.FILLED.value,
+            OrderStatus.UNKNOWN.value,
+        }
+        for event in events:
+            kind = event.get("event")
+            if kind == "order_reconciliation":
+                cid = str(event.get("client_order_id") or "").strip()
+                status = str(event.get("status") or "").strip().lower()
+                if cid and status:
+                    self._known_orders[cid] = status
+                res = event.get("result")
+                if isinstance(res, Mapping) and res.get("broker_order_id") and cid:
+                    self._broker_order_ids[cid] = str(res["broker_order_id"])
+                continue
+
+            if kind != "order_attempt":
+                continue
+            if bool(event.get("dry_run", False)):
+                continue
+
+            res = event.get("result")
+            order_data = event.get("order")
+            status = ""
+            cid = ""
+            bid = ""
+            if isinstance(res, Mapping):
+                status = str(res.get("status") or "").strip().lower()
+                cid = str(res.get("client_order_id") or "").strip()
+                bid = str(res.get("broker_order_id") or "").strip()
+            if not cid and isinstance(order_data, Mapping):
+                cid = str(order_data.get("client_order_id") or "").strip()
+
+            was_sent = bool(event.get("submitted", False)) or (
+                status in active_statuses and event.get("outcome") in ("submitted", "error")
+            )
+            if not was_sent:
+                continue
+
+            if cid:
+                self._known_orders[cid] = status or OrderStatus.UNKNOWN.value
+                if bid:
+                    self._broker_order_ids[cid] = bid
+
+            event_day = self._parse_event_date(event.get("ts"))
+            if event_day == self._day:
+                notional = None
+                if isinstance(res, Mapping):
+                    notional = _to_float(res.get("notional"))
+                if notional is None and isinstance(order_data, Mapping):
+                    notional = _to_float(order_data.get("notional"))
+                if notional is None:
+                    checks = (event.get("guardrails") or {}).get("checks") or {}
+                    notional = _to_float((checks.get("max_order_notional") or {}).get("final"))
+                self._count_order(float(notional or 0.0))

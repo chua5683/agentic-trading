@@ -940,3 +940,130 @@ def test_robinhood_broker_without_token_is_unavailable_and_offline(monkeypatch):
         cfg, client=MCPClient(cfg.mcp_url, None, transport=should_not_be_called))
     assert broker.is_available() is False
     assert TOKEN_ENV in (broker.last_error or "")
+
+
+# --------------------------------------------------------------------------- #
+# Durability: journal-hydrated daily caps, idempotency & reconciliation
+# --------------------------------------------------------------------------- #
+def test_daily_caps_hydrate_across_restarts_and_ignore_dry_run_previews(tmp_path: Path):
+    # 1. Dry-run previews must NOT burn hydrated live caps on restart.
+    preview_cfg = exec_cfg(tmp_path, enabled=True, dry_run=True,
+                           max_daily_orders=2, max_daily_notional=1_000.0)
+    preview_engine = ExecutionEngine(SpyBroker(), preview_cfg, clock=lambda: NOW)
+    assert preview_engine.execute(decision(target_weight=0.04)).status is OrderStatus.PREVIEW
+    assert preview_engine.execute(
+        decision(target_weight=0.05, asof=NOW.replace(hour=22))
+    ).status is OrderStatus.PREVIEW
+
+    # 2. Switch to non-dry-run paper execution on the SAME journal: hydrated caps start at 0.
+    live_cfg = exec_cfg(tmp_path, enabled=True, dry_run=False,
+                        max_daily_orders=2, max_daily_notional=1_000.0)
+    spy1 = SpyBroker(is_live=False, price=100.0, equity=10_000.0)
+    engine1 = ExecutionEngine(spy1, live_cfg, clock=lambda: NOW)
+    assert engine1.orders_today == 0
+    assert engine1.notional_today == pytest.approx(0.0)
+
+    first = engine1.execute(decision(target_weight=0.04, asof=NOW.replace(hour=10)))  # $400
+    assert first.status is OrderStatus.FILLED
+    assert engine1.orders_today == 1
+
+    # 3. Restart ExecutionEngine on the same journal: caps MUST survive the restart!
+    spy2 = SpyBroker(is_live=False, price=100.0, equity=10_000.0)
+    engine2 = ExecutionEngine(spy2, live_cfg, clock=lambda: NOW)
+    assert engine2.orders_today == 1
+    assert engine2.notional_today == pytest.approx(400.0)
+
+    second = engine2.execute(decision(target_weight=0.05, asof=NOW.replace(hour=11)))  # $500 -> $900
+    assert second.status is OrderStatus.FILLED
+    assert engine2.orders_today == 2
+
+    third = engine2.execute(decision(target_weight=0.06, asof=NOW.replace(hour=12)))
+    assert third.status is OrderStatus.REJECTED
+    assert "max_daily_orders" in third.message
+    assert len(spy2.submitted) == 1
+
+
+def test_idempotency_blocks_duplicate_submission_across_restarts(tmp_path: Path):
+    cfg = exec_cfg(tmp_path, enabled=True, dry_run=False)
+    spy1 = SpyBroker(is_live=False)
+    engine1 = ExecutionEngine(spy1, cfg, clock=lambda: NOW)
+
+    d = decision(target_weight=0.10, asof=NOW)
+    first = engine1.execute(d)
+    assert first.status is OrderStatus.FILLED
+    assert len(spy1.submitted) == 1
+
+    # Re-executing the identical decision in the same process is blocked.
+    dup_same = engine1.execute(d)
+    assert dup_same.status is OrderStatus.REJECTED
+    assert "duplicate client_order_id" in dup_same.message
+    assert len(spy1.submitted) == 1
+
+    # Re-executing after a restart is ALSO blocked via journal hydration.
+    spy2 = SpyBroker(is_live=False)
+    engine2 = ExecutionEngine(spy2, cfg, clock=lambda: NOW)
+    dup_restart = engine2.execute(d)
+    assert dup_restart.status is OrderStatus.REJECTED
+    assert "duplicate client_order_id" in dup_restart.message
+    assert spy2.submitted == []
+
+
+def test_unknown_order_blocks_blind_retry_and_reconciles_against_broker(tmp_path: Path):
+    class FlakyBroker(SpyBroker):
+        def __init__(self):
+            super().__init__(is_live=False)
+            self.fail_submit = True
+            self.venue_orders: list[OrderResult] = []
+
+        def submit_order(self, request: OrderRequest) -> OrderResult:
+            self.submitted.append(request)
+            if self.fail_submit:
+                raise AgenticTradingError("timeout waiting for broker ack")
+            return super().submit_order(request)
+
+        def list_orders(self, limit: int = 50) -> list[OrderResult]:
+            return list(self.venue_orders)
+
+    broker = FlakyBroker()
+    cfg = exec_cfg(tmp_path, enabled=True, dry_run=False)
+    engine = ExecutionEngine(broker, cfg, clock=lambda: NOW)
+    d = decision(target_weight=0.10, asof=NOW)
+
+    # Submit times out -> UNKNOWN.
+    res = engine.execute(d)
+    assert res.status is OrderStatus.UNKNOWN
+    assert len(broker.submitted) == 1
+
+    # Blind retry is refused even after restart.
+    restarted = ExecutionEngine(broker, cfg, clock=lambda: NOW)
+    retry = restarted.execute(d)
+    assert retry.status is OrderStatus.REJECTED
+    assert "duplicate client_order_id" in retry.message
+    assert len(broker.submitted) == 1
+
+    # Reconcile discovers the order actually filled on the venue.
+    broker.venue_orders.append(
+        OrderResult(
+            client_order_id=res.client_order_id,
+            status=OrderStatus.FILLED,
+            broker_order_id="venue-99",
+            symbol="AAA",
+            side=OrderSide.BUY,
+            qty=10.0,
+            filled_qty=10.0,
+            avg_fill_price=100.0,
+            notional=1_000.0,
+            submitted_at=NOW,
+            message="filled on venue",
+        )
+    )
+    reconciled = restarted.reconcile_orders()
+    assert len(reconciled) == 1
+    assert reconciled[0].status is OrderStatus.FILLED
+    events = restarted.journal.replay()
+    assert events[-1]["event"] == "order_reconciliation"
+    assert events[-1]["previous_status"] == OrderStatus.UNKNOWN.value
+    assert events[-1]["status"] == OrderStatus.FILLED.value
+    # Subsequent reconciliation is a no-op once terminal.
+    assert restarted.reconcile_orders() == []
+

@@ -143,6 +143,12 @@ def cmd_backtest(args) -> int:
     from .agents.pipeline import build_strategy
 
     cfg = _load(args)
+    if getattr(args, "trade_at", None):
+        cfg.backtest.trade_at = args.trade_at
+    if getattr(args, "context_bars", None):
+        cfg.backtest.context_bars = args.context_bars
+    if getattr(args, "intrabar_stops", False):
+        cfg.backtest.intrabar_stops = True
     start = _parse_date(args.start) or (_utcnow() - timedelta(days=730))
     end = _parse_date(args.end) or _utcnow()
 
@@ -157,7 +163,10 @@ def cmd_backtest(args) -> int:
 
     strategy = build_strategy(cfg)
     engine = BacktestEngine(cfg.backtest.to_contract())
-    _section(f"Backtest: strategy={strategy.name} mode={getattr(strategy, 'mode', '?')}")
+    _section(
+        f"Backtest: strategy={strategy.name} mode={getattr(strategy, 'mode', '?')} "
+        f"trade_at={cfg.backtest.trade_at}"
+    )
     result = engine.run(
         bars, strategy, symbol=args.symbol, timeframe=cfg.data.timeframe,
         periods_per_year=cfg.backtest.periods_per_year,
@@ -285,8 +294,9 @@ def cmd_broker(args) -> int:
 # --------------------------------------------------------------------------- #
 def cmd_live(args) -> int:
     from .agents.pipeline import build_strategy
-    from .brokers import ExecutionEngine, build_broker
+    from .brokers import ExecutionEngine, PaperBroker, build_broker
     from .data.service import make_service
+    from .live import LiveRunner
 
     cfg = _load(args)
     if args.paper:
@@ -304,41 +314,42 @@ def cmd_live(args) -> int:
         _kv("effect", "decisions and orders are journaled but never sent")
 
     strategy = build_strategy(cfg)
-    broker = build_broker(cfg.execution, cfg.data)
+    if (cfg.execution.broker or "paper").strip().lower() in ("paper", "sim", "simulated", ""):
+        broker = PaperBroker(
+            cfg=cfg.backtest.to_contract(),
+            state_path=cfg.execution.paper_state_path or None,
+        )
+    else:
+        broker = build_broker(cfg.execution, cfg.data)
     if not broker.is_available():
         print(f"error: broker {broker.name!r} unavailable")
         return 2
     engine = ExecutionEngine(broker, cfg.execution, cfg.data)
     svc = make_service(cfg)
+    runner = LiveRunner(
+        cfg,
+        strategy,
+        engine,
+        svc,
+        skip_duplicate_bars=bool(getattr(args, "skip_duplicate_bars", False)),
+    )
 
     iterations = 1 if args.once else args.max_iterations
     symbols = args.symbols or cfg.data.universe
     _section(f"Loop: {iterations} iteration(s), symbols={symbols}, broker={broker.name}")
 
-    account = engine.sync_from_broker()
     for i in range(iterations):
-        asof = _utcnow()
-        for symbol in symbols:
-            try:
-                ctx = svc.context(symbol, asof, timeframe=cfg.data.timeframe)
-            except Exception as exc:  # noqa: BLE001
-                print(f"  [{symbol}] data error: {type(exc).__name__}: {exc}")
-                continue
-            equity = account.equity if account else cfg.backtest.initial_cash
-            from .contracts import PortfolioState
-            portfolio = PortfolioState(
-                cash=account.cash if account else equity,
-                positions=dict(account.positions) if account else {},
-                equity=equity,
-                peak_equity=equity,
-                last_prices={symbol: ctx.last_close},
-            )
-            decision = strategy.decide(ctx, portfolio)
-            result = engine.execute(decision)
-            status = result.status.value if result else "no-op"
-            print(f"  [{symbol}] {decision.action.value:<4} "
-                  f"w={decision.target_weight:6.2%} "
-                  f"conf={decision.confidence:.2f} -> {status}")
+        steps = runner.run_once(symbols)
+        for step in steps:
+            if step.error:
+                print(f"  [{step.symbol}] data error: {step.error}")
+            elif step.skipped:
+                print(f"  [{step.symbol}] skipped (already processed latest closed bar)")
+            elif step.decision is not None:
+                status = step.order_result.status.value if step.order_result else "no-op"
+                print(f"  [{step.symbol}] {step.decision.action.value:<4} "
+                      f"w={step.decision.target_weight:6.2%} "
+                      f"conf={step.decision.confidence:.2f} -> {status}")
         if i + 1 < iterations:
             time.sleep(max(1, args.interval))
     return 0
@@ -348,14 +359,20 @@ def cmd_live(args) -> int:
 # evaluate (multi-regime)
 # --------------------------------------------------------------------------- #
 def cmd_evaluate(args) -> int:
-    from .evaluation import DEFAULT_WINDOWS, RegimeWindow, evaluate_grid, render_table
+    from .evaluation import DEFAULT_WINDOWS, evaluate_grid, render_table
 
     cfg = _load(args)
+    if getattr(args, "trade_at", None):
+        cfg.backtest.trade_at = args.trade_at
+    if getattr(args, "context_bars", None):
+        cfg.backtest.context_bars = args.context_bars
+    if getattr(args, "intrabar_stops", False):
+        cfg.backtest.intrabar_stops = True
     symbols = args.symbols or cfg.data.universe
     _section(f"Multi-regime evaluation: {len(symbols)} symbol(s) x "
-             f"{len(DEFAULT_WINDOWS)} windows")
+             f"{len(DEFAULT_WINDOWS)} windows (trade_at={cfg.backtest.trade_at})")
     rows = evaluate_grid(cfg, symbols=symbols)
-    table = render_table(rows, title=f"{cfg.data.timeframe} bars")
+    table = render_table(rows, title=f"{cfg.data.timeframe} bars ({cfg.backtest.trade_at})")
     print()
     print(table)
     if args.out:
@@ -395,6 +412,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--start", default=None)
     sp.add_argument("--end", default=None)
     sp.add_argument("--out", default=None, help="report output directory")
+    sp.add_argument("--trade-at", choices=["close", "next_open"], default=None,
+                    help="fill timing: decision bar close or next bar open")
+    sp.add_argument("--context-bars", type=int, default=None,
+                    help="cap bars passed in MarketContext to a sliding window")
+    sp.add_argument("--intrabar-stops", action="store_true",
+                    help="simulate intrabar stop-loss / take-profit against bar low/high")
     sp.set_defaults(func=cmd_backtest)
 
     sp = sub.add_parser("analyze", help="one auditable decision for the latest bar")
@@ -413,6 +436,9 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("--symbols", nargs="*", default=None)
     sp.add_argument("--out", default=None, help="write the markdown table here")
+    sp.add_argument("--trade-at", choices=["close", "next_open"], default=None)
+    sp.add_argument("--context-bars", type=int, default=None)
+    sp.add_argument("--intrabar-stops", action="store_true")
     sp.set_defaults(func=cmd_evaluate)
 
     sp = sub.add_parser("live", help="decision -> risk -> execution loop (paper by default)")
@@ -422,6 +448,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--once", action="store_true", help="single iteration")
     sp.add_argument("--max-iterations", type=int, default=1)
     sp.add_argument("--interval", type=int, default=60, help="seconds between iterations")
+    sp.add_argument("--skip-duplicate-bars", action="store_true",
+                    help="skip re-deciding when the latest closed bar was already processed")
     sp.set_defaults(func=cmd_live)
     return p
 

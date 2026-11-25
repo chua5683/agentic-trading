@@ -136,8 +136,10 @@ def _forced_exit_reason(
         return (f"take-profit triggered on short: unrealised {pnl:+.2%} reaches "
                 f"-{cfg.take_profit_pct:.2%}; target forced to 0")
 
-    if int(cfg.max_bars_hold) > 0 and ctx.meta:
-        bars_held = _finite(ctx.meta.get("bars_held"))
+    if int(cfg.max_bars_hold) > 0:
+        bars_held = _finite(ctx.meta.get("bars_held")) if ctx.meta else None
+        if bars_held is None:
+            bars_held = _finite(getattr(position, "bars_held", None))
         if bars_held is not None and bars_held >= int(cfg.max_bars_hold):
             return (f"time stop: held {bars_held:.0f} bar(s) >= max_bars_hold "
                     f"{cfg.max_bars_hold}; target forced to 0")

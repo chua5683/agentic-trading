@@ -296,6 +296,7 @@ class Position:
     symbol: str
     qty: float
     avg_price: float
+    bars_held: int = 0
 
     def market_value(self, price: float) -> float:
         return self.qty * price
@@ -366,13 +367,17 @@ class BacktestConfig:
     slippage_bps: float = 5.0      # per side, applied against the fill
     allow_short: bool = False
     warmup_bars: int = 60
-    trade_at: str = "close"        # "close" -> fill at decision bar's close
+    trade_at: str = "close"        # "close" | "next_open"
+    context_bars: int | None = None  # None -> full prefix; positive int -> O(1) sliding window
+    intrabar_stops: bool = False   # check bar low/high against active stop_loss / take_profit
 
     def __post_init__(self) -> None:
         if self.initial_cash <= 0:
             raise ValueError("initial_cash must be > 0")
         if self.fee_bps < 0 or self.slippage_bps < 0:
             raise ValueError("costs must be >= 0")
+        if self.context_bars is not None and int(self.context_bars) <= 0:
+            raise ValueError("context_bars must be None or > 0")
 
 
 METRIC_KEYS: tuple[str, ...] = (

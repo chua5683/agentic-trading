@@ -448,7 +448,11 @@ class PaperBroker:
             avg = _to_float(position.get("avg_price"))
             if qty is None or avg is None:
                 continue
-            self._positions[str(symbol)] = Position(str(symbol), qty, avg)
+            try:
+                held = max(0, int(position.get("bars_held", 0) or 0))
+            except (TypeError, ValueError):
+                held = 0
+            self._positions[str(symbol)] = Position(str(symbol), qty, avg, bars_held=held)
         for symbol, price in (raw.get("last_prices") or {}).items():
             value = _to_float(price)
             if value is not None and value > 0:

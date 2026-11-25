@@ -172,6 +172,49 @@ class SmoothedConsensusPolicy:
             state.direction = 0
             state.bars_in_direction = 0
 
+    def export_state(self) -> dict[str, dict[str, Any]]:
+        """Return a JSON-safe snapshot of per-symbol smoothing and hysteresis state."""
+        return {
+            symbol: {
+                "smoothed": (None if st.smoothed is None else float(st.smoothed)),
+                "direction": int(st.direction),
+                "bars_in_direction": int(st.bars_in_direction),
+            }
+            for symbol, st in self._states.items()
+        }
+
+    def load_state(self, data: Any) -> None:
+        """Restore per-symbol smoothing state from :meth:`export_state` output."""
+        if not isinstance(data, dict):
+            return
+        restored: dict[str, _PolicyState] = {}
+        for symbol, entry in data.items():
+            if not isinstance(entry, dict):
+                continue
+            raw_smoothed = entry.get("smoothed")
+            smoothed: float | None = None
+            if raw_smoothed is not None:
+                try:
+                    val = float(raw_smoothed)
+                    if math.isfinite(val):
+                        smoothed = max(-1.0, min(1.0, val))
+                except (TypeError, ValueError):
+                    smoothed = None
+            try:
+                direction = 1 if int(entry.get("direction", 0)) > 0 else 0
+            except (TypeError, ValueError):
+                direction = 0
+            try:
+                bars_in_dir = max(0, int(entry.get("bars_in_direction", 0)))
+            except (TypeError, ValueError):
+                bars_in_dir = 0
+            restored[str(symbol)] = _PolicyState(
+                smoothed=smoothed,
+                direction=direction,
+                bars_in_direction=bars_in_dir,
+            )
+        self._states = restored
+
     def update(
         self,
         ctx: MarketContext,
@@ -272,6 +315,28 @@ class AgentStrategy:
         self.decisions: int = 0
         self.risk_vetoes: int = 0
 
+    def export_state(self) -> dict[str, Any]:
+        """Return a JSON-safe snapshot of stateful strategy memory (policy + cooldowns)."""
+        return {
+            "policy": self._policy.export_state(),
+            "bars_since_stop": {str(k): int(v) for k, v in self._bars_since_stop.items()},
+        }
+
+    def load_state(self, data: Any) -> None:
+        """Restore strategy memory from :meth:`export_state` output."""
+        if not isinstance(data, dict):
+            return
+        if "policy" in data:
+            self._policy.load_state(data["policy"])
+        raw_stops = data.get("bars_since_stop")
+        if isinstance(raw_stops, dict):
+            restored: dict[str, int] = {}
+            for symbol, value in raw_stops.items():
+                parsed = _safe_int(value)
+                if parsed is not None and parsed >= 0:
+                    restored[str(symbol)] = parsed
+            self._bars_since_stop = restored
+
     # ------------------------------------------------------------------ #
     @staticmethod
     def _resolve_llm(cfg: AppConfig, llm: Any) -> Any:
@@ -295,6 +360,14 @@ class AgentStrategy:
         llm: Any = None
         if self.mode == "hybrid":
             llm = BudgetedLLM(self._llm, MAX_LLM_CALLS_PER_DECISION)
+
+        # If the engine triggered an intrabar stop earlier on this bar, clear
+        # the long policy thesis and arm the cooldown immediately so the same
+        # bar cannot blindly re-enter.
+        external_stop = bool(ctx.meta and ctx.meta.get("stopped_out"))
+        if external_stop:
+            self._policy.force_flat(ctx.symbol)
+            self._bars_since_stop[ctx.symbol] = 0
 
         # 1) analysts -- deterministic first, each may refine with one LLM call.
         stances = run_analysts(ctx, cfg.agents, llm)
@@ -333,7 +406,7 @@ class AgentStrategy:
             adjustment.startswith(("stop-loss", "take-profit", "time stop"))
             for adjustment in risk.adjustments
         )
-        if forced_exit:
+        if forced_exit or external_stop:
             self._bars_since_stop[ctx.symbol] = 0
             # A risk-mandated exit invalidates the long thesis: require fresh
             # confirmation before re-entering rather than buying the dip.

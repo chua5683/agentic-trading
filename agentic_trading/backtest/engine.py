@@ -56,16 +56,26 @@ from ..contracts import (
     Position,
     Trade,
 )
-from ..data.indicators import feature_frame, latest_features
+from ..data.indicators import FeatureFrameAccessor, feature_frame
 from .metrics import compute_metrics
 
-__all__ = ["BacktestEngine", "SUPPORTED_BENCHMARKS", "REBALANCE_EPSILON"]
+__all__ = [
+    "BacktestEngine",
+    "SUPPORTED_BENCHMARKS",
+    "SUPPORTED_TRADE_AT",
+    "REBALANCE_EPSILON",
+]
 
 #: Treat |delta notional| below this fraction of equity as HOLD (0.5%).
 REBALANCE_EPSILON = 0.005
 
 #: Benchmark modes accepted by :meth:`BacktestEngine.run`.
 SUPPORTED_BENCHMARKS = ("buy_and_hold", "cash")
+
+#: Supported fill timing modes.
+#: * ``"close"`` -- decision at bar ``i`` close fills at bar ``i`` close.
+#: * ``"next_open"`` -- decision at bar ``i`` close fills at bar ``i + 1`` open.
+SUPPORTED_TRADE_AT = ("close", "next_open")
 
 
 # --------------------------------------------------------------------------- #
@@ -120,6 +130,24 @@ def _update_avg_price(
     return (avg_price * abs(old_qty) + filled_qty * fill_price) / abs(new_qty)
 
 
+def _update_bars_held(old_qty: float, new_qty: float, bars_held: int) -> int:
+    """Reset holding counter on close, fresh open, or direction flip."""
+    if abs(new_qty) <= 1e-12:
+        return 0
+    if abs(old_qty) <= 1e-12:
+        return 0
+    if (old_qty > 0) != (new_qty > 0):
+        return 0
+    return bars_held
+
+
+def _open_price_for(bar: Bar) -> float:
+    px = float(bar.open)
+    if math.isfinite(px) and px > 0:
+        return px
+    return float(bar.close)
+
+
 def _benchmark_mode(benchmark: str) -> str:
     name = (benchmark or "buy_and_hold").strip().lower().replace("-", "_")
     aliases = {"buy_and_hold": "buy_and_hold", "buyhold": "buy_and_hold",
@@ -138,18 +166,26 @@ def _buy_and_hold_curve(
     initial_cash: float,
     fee_rate: float,
     slippage_rate: float,
+    trade_at: str = "close",
 ) -> list[tuple[datetime, float]]:
-    """Buy once at the first post-warmup close, paying costs, then hold."""
+    """Buy once at the first bar/price where the strategy can fill, then hold.
+
+    * ``trade_at="close"``: buys at bar ``warmup_bars`` close.
+    * ``trade_at="next_open"``: buys at bar ``warmup_bars + 1`` open (matching
+      the first bar where a decision made at ``warmup_bars`` can actually fill).
+    """
     curve: list[tuple[datetime, float]] = []
     cash = float(initial_cash)
     qty = 0.0
     bought = False
+    entry_index = warmup_bars + 1 if trade_at == "next_open" else warmup_bars
     for i, bar in enumerate(bars):
-        if i < warmup_bars:
+        if i < entry_index:
             curve.append((bar.ts, cash))
             continue
         if not bought:
-            price = bar.close * (1.0 + slippage_rate)
+            ref_price = _open_price_for(bar) if trade_at == "next_open" else float(bar.close)
+            price = ref_price * (1.0 + slippage_rate)
             if price > 0 and cash > 0:
                 notional = cash / (1.0 + fee_rate)
                 qty = notional / price
@@ -192,9 +228,9 @@ class BacktestEngine:
         malformed bars; strategy exceptions propagate unchanged.
         """
         cfg = self.cfg
-        if cfg.trade_at != "close":
+        if cfg.trade_at not in SUPPORTED_TRADE_AT:
             raise ValueError(
-                f"unsupported trade_at={cfg.trade_at!r}; this engine fills at the decision bar's close"
+                f"unsupported trade_at={cfg.trade_at!r}; supported: {', '.join(SUPPORTED_TRADE_AT)}"
             )
         if not symbol:
             raise ValueError("symbol must be a non-empty string")
@@ -202,11 +238,13 @@ class BacktestEngine:
 
         started_at = datetime.now(timezone.utc)
         norm = _normalise_bars(bars)
+        norm_tuple = tuple(norm)
         fee_rate = cfg.fee_bps / 1e4
         slippage_rate = cfg.slippage_bps / 1e4
+        context_window = None if cfg.context_bars is None else int(cfg.context_bars)
 
-        # Computed ONCE for the whole series.  Every decision slices this frame;
-        # nothing downstream ever sees a row > i.
+        # Computed ONCE for the whole series.  FeatureFrameAccessor extracts a
+        # single NumPy matrix so row lookups are O(1) without pandas iloc cost.
         frame = feature_frame(norm, timeframe=timeframe) if norm else None
         if norm and (frame is None or len(frame) != len(norm)):
             # Row i of the frame must correspond to bars[i]; a length mismatch
@@ -217,6 +255,7 @@ class BacktestEngine:
                 f"({0 if frame is None else len(frame)}) does not match bar count "
                 f"({len(norm)}); refusing to run a potentially misaligned backtest"
             )
+        features_accessor = FeatureFrameAccessor(frame)
 
         equity_curve: list[tuple[datetime, float]] = []
         trades: list[Trade] = []
@@ -225,24 +264,90 @@ class BacktestEngine:
         cash = float(cfg.initial_cash)
         qty = 0.0
         avg_price = 0.0
+        bars_held = 0
         peak_equity = cash
-        visible: list[Bar] = []          # grows to exactly bars[: i + 1]
 
-        for i, bar in enumerate(norm):
-            visible.append(bar)
+        # Deferred order state (used when trade_at="next_open") and active
+        # protective levels (used when intrabar_stops=True).
+        pending_target: float | None = None
+        pending_stops: tuple[float | None, float | None] | None = None
+        active_stop_loss: float | None = None
+        active_take_profit: float | None = None
+
+        for i, bar in enumerate(norm_tuple):
             close = float(bar.close)
+            open_px = _open_price_for(bar)
+            stopped_out_this_bar = False
 
-            # --- warm-up: no context is built, no decision is taken. -------- #
+            # --- 1. Fill any pending next_open order from bar i - 1 --------- #
+            if pending_target is not None:
+                equity_open = cash + qty * open_px
+                peak_equity = max(peak_equity, equity_open)
+                old_qty = qty
+                cash, qty, avg_price, trade = self._fill(
+                    symbol=symbol,
+                    ts=bar.ts,
+                    close=open_px,
+                    cash=cash,
+                    qty=qty,
+                    avg_price=avg_price,
+                    equity=equity_open,
+                    target_weight=pending_target,
+                    fee_rate=fee_rate,
+                    slippage_rate=slippage_rate,
+                )
+                bars_held = _update_bars_held(old_qty, qty, bars_held)
+                if trade is not None:
+                    trades.append(trade)
+                if abs(qty) > 1e-12 and pending_stops is not None:
+                    active_stop_loss, active_take_profit = pending_stops
+                elif abs(qty) <= 1e-12:
+                    active_stop_loss, active_take_profit = None, None
+                pending_target = None
+                pending_stops = None
+
+            # --- 2. Optional intrabar stop-loss / take-profit simulation ---- #
+            if (
+                cfg.intrabar_stops
+                and abs(qty) > 1e-12
+                and (active_stop_loss is not None or active_take_profit is not None)
+            ):
+                stop_trade = self._check_intrabar_stop(
+                    symbol=symbol,
+                    bar=bar,
+                    open_px=open_px,
+                    cash=cash,
+                    qty=qty,
+                    avg_price=avg_price,
+                    stop_loss=active_stop_loss,
+                    take_profit=active_take_profit,
+                    fee_rate=fee_rate,
+                    slippage_rate=slippage_rate,
+                )
+                if stop_trade is not None:
+                    cash, qty, avg_price, trade = stop_trade
+                    trades.append(trade)
+                    bars_held = 0
+                    active_stop_loss = None
+                    active_take_profit = None
+                    stopped_out_this_bar = True
+
+            # --- 3. Warm-up: no context is built, no decision is taken. ----- #
             if i < cfg.warmup_bars:
                 equity_curve.append((bar.ts, cash))
                 continue
+
+            if abs(qty) > 1e-12:
+                bars_held += 1
+            else:
+                bars_held = 0
 
             equity_before = cash + qty * close
             peak_equity = max(peak_equity, equity_before)
 
             positions = (
-                {symbol: Position(symbol=symbol, qty=qty, avg_price=avg_price)}
-                if abs(qty) > 0
+                {symbol: Position(symbol=symbol, qty=qty, avg_price=avg_price, bars_held=bars_held)}
+                if abs(qty) > 1e-12
                 else {}
             )
             portfolio = PortfolioState(
@@ -254,16 +359,26 @@ class BacktestEngine:
                 last_prices={symbol: close},
             )
 
-            # THE leakage boundary: tuple(visible) == tuple(bars[: i + 1]),
+            # THE leakage boundary: immutable tuple slice ending strictly at bar i,
             # features are row i of the causal frame.  Nothing newer exists here.
+            if context_window is None:
+                visible_bars = norm_tuple[: i + 1]
+            else:
+                start_idx = max(0, i + 1 - context_window)
+                visible_bars = norm_tuple[start_idx : i + 1]
+
+            meta: dict[str, object] = {"bar_index": i}
+            if stopped_out_this_bar:
+                meta["stopped_out"] = True
+
             ctx = MarketContext(
                 symbol=symbol,
                 asof=bar.ts,
-                bars=tuple(visible),
-                features=latest_features(frame, i),
+                bars=visible_bars,
+                features=features_accessor.row(i),
                 timeframe=timeframe,
                 provider="backtest",
-                meta={"bar_index": i},
+                meta=meta,
             )
 
             decision = strategy.decide(ctx, portfolio)
@@ -275,31 +390,50 @@ class BacktestEngine:
             decisions.append(decision)
 
             target_weight = self._target_weight(decision)
-            cash, qty, avg_price, trade = self._fill(
-                symbol=symbol,
-                ts=bar.ts,
-                close=close,
-                cash=cash,
-                qty=qty,
-                avg_price=avg_price,
-                equity=equity_before,
-                target_weight=target_weight,
-                fee_rate=fee_rate,
-                slippage_rate=slippage_rate,
-            )
-            if trade is not None:
-                trades.append(trade)
+            decision_stops = self._extract_stops(decision)
 
-            equity_after = cash + qty * close
-            peak_equity = max(peak_equity, equity_after)
-            equity_curve.append((bar.ts, equity_after))
+            if cfg.trade_at == "close":
+                old_qty = qty
+                cash, qty, avg_price, trade = self._fill(
+                    symbol=symbol,
+                    ts=bar.ts,
+                    close=close,
+                    cash=cash,
+                    qty=qty,
+                    avg_price=avg_price,
+                    equity=equity_before,
+                    target_weight=target_weight,
+                    fee_rate=fee_rate,
+                    slippage_rate=slippage_rate,
+                )
+                bars_held = _update_bars_held(old_qty, qty, bars_held)
+                if trade is not None:
+                    trades.append(trade)
+                if abs(qty) > 1e-12:
+                    if decision_stops is not None:
+                        active_stop_loss, active_take_profit = decision_stops
+                else:
+                    active_stop_loss, active_take_profit = None, None
+                equity_after = cash + qty * close
+                peak_equity = max(peak_equity, equity_after)
+                equity_curve.append((bar.ts, equity_after))
+            else:
+                # next_open: defer fill to bar i + 1 open; mark bar i at close.
+                pending_target = target_weight
+                pending_stops = decision_stops
+                equity_curve.append((bar.ts, equity_before))
 
         if benchmark_mode == "buy_and_hold":
             benchmark_curve = _buy_and_hold_curve(
-                norm, cfg.warmup_bars, cfg.initial_cash, fee_rate, slippage_rate
+                norm_tuple,
+                cfg.warmup_bars,
+                cfg.initial_cash,
+                fee_rate,
+                slippage_rate,
+                trade_at=cfg.trade_at,
             )
         else:  # "cash": the strategy is measured against holding no risk at all.
-            benchmark_curve = [(bar.ts, float(cfg.initial_cash)) for bar in norm]
+            benchmark_curve = [(bar.ts, float(cfg.initial_cash)) for bar in norm_tuple]
 
         metrics = compute_metrics(
             equity_curve=equity_curve,
@@ -325,6 +459,88 @@ class BacktestEngine:
         )
 
     # -- internals ---------------------------------------------------------- #
+    @staticmethod
+    def _extract_stops(decision: PortfolioDecision) -> tuple[float | None, float | None] | None:
+        risk = decision.risk
+        if risk is None:
+            return None
+        if not risk.approved:
+            return None
+        return (risk.stop_loss, risk.take_profit)
+
+    def _check_intrabar_stop(
+        self,
+        *,
+        symbol: str,
+        bar: Bar,
+        open_px: float,
+        cash: float,
+        qty: float,
+        avg_price: float,
+        stop_loss: float | None,
+        take_profit: float | None,
+        fee_rate: float,
+        slippage_rate: float,
+    ) -> tuple[float, float, float, Trade] | None:
+        """Check bar high/low against active protective levels (conservative order).
+
+        Stop-loss is checked before take-profit when both fall inside a single
+        bar's range, and gap-through opens fill at ``open_px`` rather than an
+        unreachable limit/stop price.
+        """
+        low = float(bar.low)
+        high = float(bar.high)
+        if not (math.isfinite(low) and math.isfinite(high)):
+            return None
+
+        trigger_price: float | None = None
+        reason = ""
+        if qty > 0:
+            if stop_loss is not None and math.isfinite(stop_loss) and low <= stop_loss:
+                trigger_price = min(open_px, float(stop_loss))
+                reason = f"intrabar stop-loss @ {stop_loss:.4f}"
+            elif take_profit is not None and math.isfinite(take_profit) and high >= take_profit:
+                trigger_price = max(open_px, float(take_profit))
+                reason = f"intrabar take-profit @ {take_profit:.4f}"
+        else:
+            if stop_loss is not None and math.isfinite(stop_loss) and high >= stop_loss:
+                trigger_price = max(open_px, float(stop_loss))
+                reason = f"intrabar stop-loss @ {stop_loss:.4f}"
+            elif take_profit is not None and math.isfinite(take_profit) and low <= take_profit:
+                trigger_price = min(open_px, float(take_profit))
+                reason = f"intrabar take-profit @ {take_profit:.4f}"
+
+        if trigger_price is None or not math.isfinite(trigger_price) or trigger_price <= 0:
+            return None
+
+        if qty > 0:
+            side = "sell"
+            fill_price = trigger_price * (1.0 - slippage_rate)
+            filled_qty = qty
+            notional = filled_qty * fill_price
+            fee = notional * fee_rate
+            new_cash = cash + notional - fee
+        else:
+            side = "buy"
+            fill_price = trigger_price * (1.0 + slippage_rate)
+            filled_qty = abs(qty)
+            notional = filled_qty * fill_price
+            fee = notional * fee_rate
+            new_cash = cash - notional - fee
+
+        trade = Trade(
+            asof=bar.ts,
+            symbol=symbol,
+            side=side,
+            qty=filled_qty,
+            price=fill_price,
+            fee=fee,
+            equity_after=new_cash,
+            target_weight=0.0,
+            reason=reason,
+        )
+        return new_cash, 0.0, 0.0, trade
+
     def _target_weight(self, decision: PortfolioDecision) -> float:
         """Final target weight, clamped to what the config allows."""
         try:
@@ -351,7 +567,7 @@ class BacktestEngine:
         fee_rate: float,
         slippage_rate: float,
     ) -> tuple[float, float, float, Trade | None]:
-        """Apply the target weight at this bar's close; return the new book + fill.
+        """Apply the target weight at ``close`` (close or next_open); return book + fill.
 
         Returns ``(cash, qty, avg_price, trade_or_None)``.  ``equity`` is the
         pre-trade mark used to size the order.

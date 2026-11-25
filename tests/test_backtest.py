@@ -726,3 +726,155 @@ def test_10k_bars_complete_quickly() -> None:
     assert len(result.equity_curve) == n
     assert len(result.decisions) == n - 60
     assert elapsed < 5.0, f"10k bars took {elapsed:.2f}s (budget: a few seconds)"
+
+
+# --------------------------------------------------------------------------- #
+# next_open fills, context_bars windowing, bars_held, intrabar stops, accessor
+# --------------------------------------------------------------------------- #
+def test_feature_frame_accessor_matches_latest_features_byte_for_byte() -> None:
+    from agentic_trading.data.indicators import FeatureFrameAccessor
+
+    bars = make_bars([100.0 + 3.0 * math.sin(i / 4.0) + 0.5 * i for i in range(80)])
+    frame = feature_frame(bars)
+    accessor = FeatureFrameAccessor(frame)
+    assert len(accessor) == len(frame)
+    for i in (0, 1, 14, 25, 60, 79):
+        expected = latest_features(frame, i)
+        actual = accessor.row(i)
+        assert set(actual) == set(REQUIRED_FEATURES)
+        for name in REQUIRED_FEATURES:
+            if math.isnan(expected[name]):
+                assert math.isnan(actual[name]), f"{name} at {i}"
+            else:
+                assert actual[name] == pytest.approx(expected[name], rel=0.0, abs=1e-15)
+
+
+def test_next_open_fills_at_following_bar_open_and_aligns_benchmark() -> None:
+    # Distinct opens vs closes so we prove fills happen at bar[i+1].open.
+    bars = [
+        Bar(START + timedelta(days=0), open=100.0, high=102.0, low=99.0, close=101.0, volume=100.0),
+        Bar(START + timedelta(days=1), open=104.0, high=112.0, low=103.0, close=110.0, volume=100.0),
+        Bar(START + timedelta(days=2), open=120.0, high=125.0, low=118.0, close=122.0, volume=100.0),
+    ]
+    cfg = make_config(initial_cash=1_000.0, fee_bps=0.0, slippage_bps=0.0,
+                      warmup_bars=0, trade_at="next_open")
+    # Bar 0 close: decide BUY 1.0 -> fills at Bar 1 open (104.0)
+    # Bar 1 close: decide SELL 0.0 -> fills at Bar 2 open (120.0)
+    # Bar 2 close: decide BUY 1.0 -> NO bar 3 exists, so NO phantom fill!
+    result = BacktestEngine(cfg).run(bars, ScriptedWeightStrategy([1.0, 0.0, 1.0]), "NEXT")
+
+    assert len(result.decisions) == 3
+    assert len(result.trades) == 2
+
+    buy, sell = result.trades
+    assert buy.asof == bars[1].ts
+    assert buy.side == "buy"
+    assert buy.price == pytest.approx(104.0)
+    assert buy.qty == pytest.approx(1_000.0 / 104.0)
+
+    assert sell.asof == bars[2].ts
+    assert sell.side == "sell"
+    assert sell.price == pytest.approx(120.0)
+    assert sell.qty == pytest.approx(buy.qty)
+
+    # Bar 0: still flat cash (decision deferred).
+    assert result.equity_curve[0][1] == pytest.approx(1_000.0)
+    # Bar 1: bought at 104 open, marked at 110 close.
+    assert result.equity_curve[1][1] == pytest.approx((1_000.0 / 104.0) * 110.0)
+    # Bar 2: sold at 120 open -> locked in cash.
+    assert result.equity_curve[2][1] == pytest.approx((1_000.0 / 104.0) * 120.0)
+
+    # Benchmark alignment: buys at bar[warmup + 1].open = 104.0, holds to bar 2 close (122.0).
+    assert result.benchmark_curve[0][1] == pytest.approx(1_000.0)
+    assert result.benchmark_curve[1][1] == pytest.approx((1_000.0 / 104.0) * 110.0)
+    assert result.benchmark_curve[2][1] == pytest.approx((1_000.0 / 104.0) * 122.0)
+
+
+def test_context_bars_caps_visible_window_without_leakage() -> None:
+    bars = make_bars([100.0 + i for i in range(40)])
+    cfg = make_config(warmup_bars=5, context_bars=10)
+    seen_lengths: list[int] = []
+    seen_last_ts: list[datetime] = []
+
+    class WindowCheckStrategy:
+        name = "window_check"
+
+        def decide(self, ctx, portfolio) -> PortfolioDecision:
+            assert isinstance(ctx.bars, tuple)
+            seen_lengths.append(len(ctx.bars))
+            seen_last_ts.append(ctx.bars[-1].ts)
+            assert ctx.bars[-1].ts == ctx.asof
+            return decision_for(ctx, 0.0)
+
+    BacktestEngine(cfg).run(bars, WindowCheckStrategy(), "WIN")
+    assert seen_lengths[0] == 6          # i=5 -> 6 bars available (< window 10)
+    assert max(seen_lengths) == 10       # capped at context_bars=10
+    assert seen_lengths[-1] == 10
+    assert seen_last_ts == [b.ts for b in bars[5:]]
+
+
+def test_bars_held_increments_and_triggers_risk_time_stop() -> None:
+    from agentic_trading.agents.risk import evaluate as evaluate_risk
+    from agentic_trading.config import RiskConfig
+    from agentic_trading.contracts import TradeProposal
+
+    bars = make_bars([100.0] * 10)
+    risk_cfg = RiskConfig(max_bars_hold=3, cooldown_bars_after_stop=0, stop_loss_pct=0.50)
+    observed_held: list[int] = []
+
+    class TimeStopStrategy:
+        name = "time_stop"
+
+        def decide(self, ctx, portfolio) -> PortfolioDecision:
+            pos = portfolio.positions.get(ctx.symbol)
+            observed_held.append(pos.bars_held if pos else 0)
+            prop = TradeProposal(symbol=ctx.symbol, action=Action.BUY,
+                                 target_weight=0.25, confidence=0.9)
+            verdict = evaluate_risk(prop, ctx, portfolio, risk_cfg)
+            return decision_for(ctx, verdict.target_weight, risk=verdict)
+
+    result = BacktestEngine(make_config(warmup_bars=0, fee_bps=0.0, slippage_bps=0.0)).run(
+        bars, TimeStopStrategy(), "HOLD"
+    )
+    # Bar 0: flat (0) -> buys; Bar 1: held=1; Bar 2: held=2; Bar 3: held=3 -> time stop closes!
+    assert observed_held[:5] == [0, 1, 2, 3, 0]
+    assert any(
+        d.risk and any("time stop" in adj for adj in d.risk.adjustments)
+        for d in result.decisions
+    )
+
+
+def test_intrabar_stop_loss_handles_gap_through_and_sets_stopped_out_flag() -> None:
+    bars = [
+        # Bar 0: entry at close 100.0 with stop_loss=92.0, take_profit=120.0
+        Bar(START + timedelta(days=0), open=100.0, high=101.0, low=99.0, close=100.0, volume=100.0),
+        # Bar 1: gaps down to open 88.0 (below stop 92.0!) and also rallies high 125.0.
+        # Conservative stop-loss must win over take-profit AND fill at gap open 88.0, not 92.0.
+        Bar(START + timedelta(days=1), open=88.0, high=125.0, low=87.0, close=115.0, volume=100.0),
+    ]
+    stopped_flags: list[bool] = []
+
+    class StopStrategy:
+        name = "stop_test"
+
+        def decide(self, ctx, portfolio) -> PortfolioDecision:
+            stopped = bool(ctx.meta.get("stopped_out", False))
+            stopped_flags.append(stopped)
+            if stopped:
+                return decision_for(ctx, 0.0, action=Action.HOLD)
+            risk = RiskDecision(approved=True, target_weight=1.0, stop_loss=92.0, take_profit=120.0)
+            return decision_for(ctx, 1.0, action=Action.BUY, risk=risk)
+
+    cfg = make_config(initial_cash=1_000.0, fee_bps=0.0, slippage_bps=0.0,
+                      warmup_bars=0, intrabar_stops=True)
+    result = BacktestEngine(cfg).run(bars, StopStrategy(), "GAP")
+
+    assert stopped_flags == [False, True]
+    assert len(result.trades) == 2
+    entry, stop_exit = result.trades
+    assert entry.side == "buy" and entry.price == pytest.approx(100.0)
+    assert stop_exit.side == "sell"
+    assert stop_exit.price == pytest.approx(88.0)   # gap-through fill at open, not 92.0
+    assert "intrabar stop-loss" in stop_exit.reason
+    assert result.equity_curve[-1][1] == pytest.approx(880.0)
+
