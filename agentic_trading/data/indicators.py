@@ -27,9 +27,20 @@ __all__ = [
     "compute_features",
     "latest_features",
     "annualisation_factor",
+    "periods_per_year_for_symbol",
 ]
 
 FEATURE_SCHEMA_VERSION = "1.0.0"
+
+
+def periods_per_year_for_symbol(symbol: str, timeframe: str = "1d") -> float:
+    """Return annualisation periods/year accounting for 24/7 crypto vs ~252d equities."""
+    sym = str(symbol or "").strip().upper()
+    is_crypto = sym.endswith("-USD") or sym.endswith("-USDT") or sym.endswith("-USDC")
+    if is_crypto:
+        return {"1d": 365.0, "1h": 24.0 * 365.0, "15m": 96.0 * 365.0}.get(timeframe, 365.0)
+    # US equities: ~252 trading days, 6.5 regular trading hours/day.
+    return {"1d": 252.0, "1h": 6.5 * 252.0, "15m": 26.0 * 252.0}.get(timeframe, 252.0)
 
 
 def annualisation_factor(timeframe: str, periods_per_year: float | None = None) -> float:

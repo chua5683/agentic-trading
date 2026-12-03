@@ -34,6 +34,7 @@ from ..contracts import MarketContext, Stance
 __all__ = [
     "ANALYSTS",
     "ANALYST_WEIGHTS",
+    "OPTIONAL_ANALYST_WEIGHTS",
     "DEFAULT_ANALYST_ORDER",
     "EVIDENCE_WEIGHTS",
     "LLM_CONFIDENCE_DELTA",
@@ -42,6 +43,7 @@ __all__ = [
     "Analyst",
     "MeanReversionAnalyst",
     "MomentumAnalyst",
+    "PredictionMarketAnalyst",
     "RiskAnalyst",
     "TechnicalAnalyst",
     "run_analysts",
@@ -59,6 +61,10 @@ ANALYST_WEIGHTS: dict[str, float] = {
     "momentum": 0.25,
     "mean_reversion": 0.20,
     "risk": 0.25,
+}
+#: Opt-in / external-data analyst weights (pooled alongside the base panel when enabled).
+OPTIONAL_ANALYST_WEIGHTS: dict[str, float] = {
+    "prediction_market": 0.20,
 }
 #: Alias used by ``agents/debate.py`` (and by the Lead when auditing weights).
 EVIDENCE_WEIGHTS = ANALYST_WEIGHTS
@@ -609,6 +615,98 @@ class RiskAnalyst(Analyst):
 
 
 # --------------------------------------------------------------------------- #
+# 5. Prediction markets -- Polymarket directional odds, shocks, tail risk
+# --------------------------------------------------------------------------- #
+class PredictionMarketAnalyst(Analyst):
+    """Synthesise point-in-time prediction-market probabilities (e.g. Polymarket).
+
+    Trading logic
+    -------------
+    Reads causal :class:`~agentic_trading.contracts.ExternalSignal` entries on
+    ``ctx.signals`` with ``source == "polymarket"``:
+
+    * ``directional_score`` (level in ``[-1, 1]``) plus ``delta_24h`` /
+      ``delta_7d`` repricing momentum (fast probability jumps carry fresh
+      information before spot finishes repricing).
+    * ``tail_risk`` (probability in ``[0, 1]``): elevated systemic/macro stress
+      odds pull the score negative, especially when rising over 24h.
+    * ``catalyst_uncertainty`` (in ``[0, 1]``): imminent high-entropy binary
+      catalysts dampen directional conviction toward neutral so the book avoids
+      uncompensated coin-flip risk.
+
+    When no prediction-market signals are attached to ``ctx.signals``, this
+    analyst returns a neutral zero-conviction stance so OHLCV-only runs are
+    never degraded.
+    """
+
+    name = "prediction_market"
+    weight = OPTIONAL_ANALYST_WEIGHTS["prediction_market"]
+    description = "Polymarket probability levels, repricing shocks, tail risk and catalyst uncertainty"
+    LLM_FEATURE_KEYS = ("close", "ret_5", "vol_20", "atr_pct")
+
+    def _evaluate(self, ctx: MarketContext) -> tuple[float, list[str], str]:
+        signals = ctx.signals_for(source="polymarket") if hasattr(ctx, "signals_for") else []
+        if not signals:
+            return 0.0, ["no prediction-market signals attached"], "no polymarket signals available"
+
+        by_metric = {sig.metric: sig for sig in signals}
+        dir_sig = by_metric.get("directional_score")
+        tail_sig = by_metric.get("tail_risk")
+        unc_sig = by_metric.get("catalyst_uncertainty")
+
+        dir_level = _finite(dir_sig.value) if dir_sig is not None else None
+        dir_d24 = _finite(dir_sig.delta_24h) if dir_sig is not None else None
+        dir_d7 = _finite(dir_sig.delta_7d) if dir_sig is not None else None
+
+        shock_component = None
+        if dir_d24 is not None or dir_d7 is not None:
+            # A +10pp 24h shift or +20pp 7d shift is a strong repricing signal.
+            s24 = _tanh((dir_d24 or 0.0) / 0.10) if dir_d24 is not None else None
+            s7 = _tanh((dir_d7 or 0.0) / 0.20) if dir_d7 is not None else None
+            shock_component = _blend([(s24, 0.65), (s7, 0.35)])
+
+        tail_component = None
+        tail_val = _finite(tail_sig.value) if tail_sig is not None else None
+        tail_d24 = _finite(tail_sig.delta_24h) if tail_sig is not None else None
+        if tail_val is not None:
+            # 0% tail risk -> +0.25 mild tailwind; 25% -> 0; >=55% -> -1.0 strong risk-off.
+            tail_component = _clip((0.25 - tail_val) / 0.30, -1.0, 0.25)
+            if tail_d24 is not None and tail_d24 > 0.03:
+                tail_component = _clip(tail_component - min(0.5, tail_d24 * 3.0), -1.0, 0.25)
+
+        raw_score = _blend([
+            (dir_level, 0.45),
+            (shock_component, 0.30),
+            (tail_component, 0.25),
+        ])
+        score = 0.0 if raw_score is None else raw_score
+
+        # High imminent binary uncertainty dampens bullish enthusiasm (never dampens strong tail-risk exits).
+        unc_val = _finite(unc_sig.value) if unc_sig is not None else None
+        if unc_val is not None and unc_val > 0.50 and score > 0.0:
+            damp = max(0.35, 1.0 - 0.65 * (unc_val - 0.50) / 0.50)
+            score *= damp
+
+        evidence: list[str] = []
+        if dir_level is not None:
+            evidence.append(f"Polymarket directional score {dir_level:+.2f}")
+        if dir_d24 is not None:
+            evidence.append(f"24h odds shift {dir_d24:+.1%}")
+        if tail_val is not None:
+            evidence.append(f"tail-risk probability {tail_val:.1%}")
+        if unc_val is not None:
+            evidence.append(f"catalyst uncertainty {unc_val:.2f}")
+
+        rationale = (
+            f"Polymarket dir {_fmt(dir_level, '+.2f')}, "
+            f"24h shift {_fmt_pct(dir_d24)}, "
+            f"tail risk {_fmt(tail_val, '.1%')}, "
+            f"uncertainty {_fmt(unc_val, '.2f')}"
+        )
+        return score, evidence, rationale
+
+
+# --------------------------------------------------------------------------- #
 # Registry + runner
 # --------------------------------------------------------------------------- #
 ANALYSTS: dict[str, type[Analyst]] = {
@@ -616,6 +714,7 @@ ANALYSTS: dict[str, type[Analyst]] = {
     MomentumAnalyst.name: MomentumAnalyst,
     MeanReversionAnalyst.name: MeanReversionAnalyst,
     RiskAnalyst.name: RiskAnalyst,
+    PredictionMarketAnalyst.name: PredictionMarketAnalyst,
 }
 
 

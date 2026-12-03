@@ -12,11 +12,11 @@ from datetime import datetime, timedelta
 from typing import Sequence
 
 from ..config import AppConfig, DataConfig
-from ..contracts import Bar, DataProvider, MarketContext
+from ..contracts import Bar, DataProvider, ExternalSignal, MarketContext
 from ..errors import DataUnavailableError, DataValidationError
 from .base import ProviderChain, ensure_utc, timeframe_seconds
 from .cache import OHLCVCache
-from .indicators import compute_features
+from .indicators import compute_features, periods_per_year_for_symbol
 
 __all__ = ["MarketDataService", "make_service"]
 
@@ -101,6 +101,7 @@ class MarketDataService:
         asof: datetime,
         timeframe: str | None = None,
         lookback: int | None = None,
+        signals: Sequence[ExternalSignal] | None = None,
     ) -> MarketContext:
         """Point-in-time :class:`MarketContext` at ``asof`` (never looks ahead).
 
@@ -134,7 +135,11 @@ class MarketDataService:
                 f"no closed bars for {symbol} {timeframe} asof {asof_utc.isoformat()}"
             )
 
-        features = compute_features(closed, timeframe=timeframe)
+        ppy = periods_per_year_for_symbol(str(symbol), timeframe)
+        features = compute_features(closed, timeframe=timeframe, periods_per_year=ppy)
+        causal_signals = tuple(
+            sig for sig in (signals or ()) if ensure_utc(sig.asof) <= asof_utc
+        )
         return MarketContext(
             symbol=str(symbol),
             asof=asof_utc,
@@ -143,6 +148,7 @@ class MarketDataService:
             timeframe=timeframe,
             provider=self.last_provider,
             meta={"lookback_bars": len(closed), "last_bar_ts": closed[-1].ts.isoformat()},
+            signals=causal_signals,
         )
 
     # ------------------------------------------------------------------ #

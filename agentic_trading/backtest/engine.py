@@ -50,6 +50,7 @@ from ..contracts import (
     BacktestResult,
     Bar,
     DecisionStrategy,
+    ExternalSignal,
     MarketContext,
     PortfolioDecision,
     PortfolioState,
@@ -71,6 +72,24 @@ REBALANCE_EPSILON = 0.005
 
 #: Benchmark modes accepted by :meth:`BacktestEngine.run`.
 SUPPORTED_BENCHMARKS = ("buy_and_hold", "cash")
+SUPPORTED_TRADE_AT = ("close", "next_open")
+
+
+def _signals_at_bar(
+    sorted_signals: Sequence[ExternalSignal],
+    asof: datetime,
+    cursor: int,
+    latest_by_key: dict[tuple[str, str, str], ExternalSignal],
+) -> tuple[int, tuple[ExternalSignal, ...]]:
+    """Advance causal signal pointer to ``asof`` (strictly ``sig.asof <= asof``)."""
+    n = len(sorted_signals)
+    while cursor < n and sorted_signals[cursor].asof <= asof:
+        sig = sorted_signals[cursor]
+        latest_by_key[(sig.source, sig.symbol, sig.metric)] = sig
+        cursor += 1
+    if not latest_by_key:
+        return cursor, ()
+    return cursor, tuple(latest_by_key.values())
 
 #: Supported fill timing modes.
 #: * ``"close"`` -- decision at bar ``i`` close fills at bar ``i`` close.
@@ -124,7 +143,7 @@ def _update_avg_price(
         return fill_price
     if (old_qty > 0) != (new_qty > 0):      # flipped through zero
         return fill_price
-    adding = (side == "buy" and new_qty > old_qty) or (side == "sell" and new_qty < old_qty)
+    adding = abs(new_qty) > abs(old_qty)
     if not adding:                           # reducing an existing position
         return avg_price
     return (avg_price * abs(old_qty) + filled_qty * fill_price) / abs(new_qty)
@@ -221,6 +240,7 @@ class BacktestEngine:
         periods_per_year: float = 365.0,
         risk_free_rate: float = 0.04,
         benchmark: str = "buy_and_hold",
+        signals: Sequence[ExternalSignal] | None = None,
     ) -> BacktestResult:
         """Run the replay and return a fully populated :class:`BacktestResult`.
 
@@ -257,6 +277,10 @@ class BacktestEngine:
             )
         features_accessor = FeatureFrameAccessor(frame)
 
+        sorted_signals = sorted(signals or (), key=lambda s: s.asof)
+        signal_cursor = 0
+        latest_signals: dict[tuple[str, str, str], ExternalSignal] = {}
+
         equity_curve: list[tuple[datetime, float]] = []
         trades: list[Trade] = []
         decisions: list[PortfolioDecision] = []
@@ -278,6 +302,11 @@ class BacktestEngine:
             close = float(bar.close)
             open_px = _open_price_for(bar)
             stopped_out_this_bar = False
+
+            # Advance causal signal cursor strictly <= bar.ts
+            signal_cursor, bar_signals = _signals_at_bar(
+                sorted_signals, bar.ts, signal_cursor, latest_signals
+            )
 
             # --- 1. Fill any pending next_open order from bar i - 1 --------- #
             if pending_target is not None:
@@ -370,6 +399,8 @@ class BacktestEngine:
             meta: dict[str, object] = {"bar_index": i}
             if stopped_out_this_bar:
                 meta["stopped_out"] = True
+            if abs(qty) > 1e-12:
+                meta["bars_held"] = bars_held
 
             ctx = MarketContext(
                 symbol=symbol,
@@ -379,6 +410,7 @@ class BacktestEngine:
                 timeframe=timeframe,
                 provider="backtest",
                 meta=meta,
+                signals=bar_signals,
             )
 
             decision = strategy.decide(ctx, portfolio)
@@ -435,9 +467,11 @@ class BacktestEngine:
         else:  # "cash": the strategy is measured against holding no risk at all.
             benchmark_curve = [(bar.ts, float(cfg.initial_cash)) for bar in norm_tuple]
 
+        metric_eq = equity_curve[cfg.warmup_bars:] if cfg.exclude_warmup_from_metrics else equity_curve
+        metric_bm = benchmark_curve[cfg.warmup_bars:] if cfg.exclude_warmup_from_metrics else benchmark_curve
         metrics = compute_metrics(
-            equity_curve=equity_curve,
-            benchmark_curve=benchmark_curve,
+            equity_curve=metric_eq,
+            benchmark_curve=metric_bm,
             trades=trades,
             decisions=decisions,
             periods_per_year=periods_per_year,
@@ -566,6 +600,7 @@ class BacktestEngine:
         target_weight: float,
         fee_rate: float,
         slippage_rate: float,
+        reason_prefix: str = "rebalance",
     ) -> tuple[float, float, float, Trade | None]:
         """Apply the target weight at ``close`` (close or next_open); return book + fill.
 
@@ -582,7 +617,7 @@ class BacktestEngine:
         fill_price = close * (1.0 + slippage_rate) if side == "buy" else close * (1.0 - slippage_rate)
         if not math.isfinite(fill_price) or fill_price <= 0:
             return cash, qty, avg_price, None
-        reason = f"rebalance to {target_weight:.2%}"
+        reason = f"{reason_prefix} to {target_weight:.2%}"
 
         if side == "buy":
             filled_qty = delta / fill_price

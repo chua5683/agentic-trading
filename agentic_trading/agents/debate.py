@@ -24,7 +24,7 @@ from typing import Any, Sequence
 
 from ..config import AgentConfig
 from ..contracts import DebateResult, MarketContext, Stance
-from .analysts import EVIDENCE_WEIGHTS, _blend, _feature_notes, _finite
+from .analysts import EVIDENCE_WEIGHTS, OPTIONAL_ANALYST_WEIGHTS, _blend, _feature_notes, _finite
 
 __all__ = [
     "CONSENSUS_THRESHOLD",
@@ -96,11 +96,23 @@ def stance_weights(stances: Sequence[Stance], ctx: MarketContext | None = None) 
     are relative; the pooled mean divides by their sum.
     """
     multipliers = REGIME_WEIGHT_MULTIPLIERS[trend_regime(ctx.features) if ctx is not None else "range"]
-    return [
-        float(EVIDENCE_WEIGHTS.get(stance.agent, DEFAULT_STANCE_WEIGHT))
-        * float(multipliers.get(stance.agent, 1.0))
-        for stance in stances
-    ]
+    out: list[float] = []
+    for stance in stances:
+        base = EVIDENCE_WEIGHTS.get(
+            stance.agent,
+            OPTIONAL_ANALYST_WEIGHTS.get(stance.agent, DEFAULT_STANCE_WEIGHT),
+        )
+        # If an optional external-data analyst has no data (neutral with 0 evidence),
+        # give it zero weight so it doesn't dilute OHLCV stances.
+        if (
+            stance.agent in OPTIONAL_ANALYST_WEIGHTS
+            and stance.label == "neutral"
+            and "no polymarket signals" in (stance.rationale or "").lower()
+        ):
+            out.append(0.0)
+        else:
+            out.append(float(base) * float(multipliers.get(stance.agent, 1.0)))
+    return out
 
 
 def pooled_net_score(stances: Sequence[Stance], ctx: MarketContext | None = None) -> float:

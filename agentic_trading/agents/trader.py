@@ -51,7 +51,7 @@ from ..contracts import (
     Stance,
     TradeProposal,
 )
-from .analysts import ANALYST_WEIGHTS
+from .analysts import ANALYST_WEIGHTS, OPTIONAL_ANALYST_WEIGHTS
 from .debate import CONSENSUS_THRESHOLD
 from .risk import current_weight
 
@@ -122,7 +122,12 @@ def _weighted_agreement(stances: Sequence[Stance], direction: int) -> float:
     total = 0.0
     agree = 0.0
     for stance in stances:
-        weight = float(ANALYST_WEIGHTS.get(stance.agent, 0.15))
+        weight = float(
+            ANALYST_WEIGHTS.get(
+                stance.agent,
+                OPTIONAL_ANALYST_WEIGHTS.get(stance.agent, 0.15),
+            )
+        )
         total += weight
         if direction > 0 and stance.score > 0:
             agree += weight

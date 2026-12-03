@@ -134,6 +134,15 @@ def cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def _fetch_optional_signals(cfg: AppConfig, symbol: str, start: datetime, end: datetime):
+    if not getattr(cfg.signals, "enabled", False):
+        return []
+    from .data.signals import make_signal_service
+
+    svc = make_signal_service(cfg.signals, allow_network=cfg.data.allow_network)
+    return svc.history(symbol, start, end)
+
+
 # --------------------------------------------------------------------------- #
 # backtest
 # --------------------------------------------------------------------------- #
@@ -149,6 +158,12 @@ def cmd_backtest(args) -> int:
         cfg.backtest.context_bars = args.context_bars
     if getattr(args, "intrabar_stops", False):
         cfg.backtest.intrabar_stops = True
+    if getattr(args, "exclude_warmup", False):
+        cfg.backtest.exclude_warmup_from_metrics = True
+    if getattr(args, "polymarket", False):
+        cfg.signals.enabled = True
+        if "prediction_market" not in cfg.agents.analyst_names:
+            cfg.agents.analyst_names.append("prediction_market")
     start = _parse_date(args.start) or (_utcnow() - timedelta(days=730))
     end = _parse_date(args.end) or _utcnow()
 
@@ -161,6 +176,10 @@ def cmd_backtest(args) -> int:
         print(f"  error: need > {cfg.backtest.warmup_bars + 5} bars for warmup, got {len(bars)}")
         return 2
 
+    signals = _fetch_optional_signals(cfg, args.symbol, start, end)
+    if signals:
+        print(f"  {len(signals)} causal external signal points loaded")
+
     strategy = build_strategy(cfg)
     engine = BacktestEngine(cfg.backtest.to_contract())
     _section(
@@ -171,6 +190,7 @@ def cmd_backtest(args) -> int:
         bars, strategy, symbol=args.symbol, timeframe=cfg.data.timeframe,
         periods_per_year=cfg.backtest.periods_per_year,
         risk_free_rate=cfg.backtest.risk_free_rate,
+        signals=signals,
     )
     print_summary(result)
 
@@ -191,9 +211,14 @@ def cmd_analyze(args) -> int:
     from .contracts import PortfolioState
 
     cfg = _load(args)
+    if getattr(args, "polymarket", False):
+        cfg.signals.enabled = True
+        if "prediction_market" not in cfg.agents.analyst_names:
+            cfg.agents.analyst_names.append("prediction_market")
     asof = _parse_date(args.asof) or _utcnow()
     svc = make_service(cfg)
-    ctx = svc.context(args.symbol, asof, timeframe=cfg.data.timeframe)
+    signals = _fetch_optional_signals(cfg, args.symbol, asof - timedelta(days=14), asof)
+    ctx = svc.context(args.symbol, asof, timeframe=cfg.data.timeframe, signals=signals)
 
     # Flat book: this is a research question, not a portfolio action.
     portfolio = PortfolioState(
@@ -302,16 +327,25 @@ def cmd_live(args) -> int:
     if args.paper:
         cfg.execution.broker = "paper"
         cfg.execution.mode = "paper"
-        cfg.execution.dry_run = True
+        cfg.execution.dry_run = not bool(getattr(args, "fill", False))
         cfg.execution.enabled = True
+    if getattr(args, "polymarket", False):
+        cfg.signals.enabled = True
+        if "prediction_market" not in cfg.agents.analyst_names:
+            cfg.agents.analyst_names.append("prediction_market")
 
     if cfg.execution.live_enabled():
         print("\033[31mLIVE TRADING ENABLED\033[0m - real orders can be placed.")
     else:
-        _section("Live trading is NOT enabled; running in preview")
+        _section("Live trading is NOT enabled; running in paper/preview")
         for reason in cfg.execution.why_not_live():
             _kv("gate", reason)
-        _kv("effect", "decisions and orders are journaled but never sent")
+        effect = (
+            "paper fills simulated and persisted"
+            if (cfg.execution.broker == "paper" and not cfg.execution.dry_run)
+            else "decisions and orders are journaled but never sent"
+        )
+        _kv("effect", effect)
 
     strategy = build_strategy(cfg)
     if (cfg.execution.broker or "paper").strip().lower() in ("paper", "sim", "simulated", ""):
@@ -326,12 +360,13 @@ def cmd_live(args) -> int:
         return 2
     engine = ExecutionEngine(broker, cfg.execution, cfg.data)
     svc = make_service(cfg)
+    skip_dups = not bool(getattr(args, "force", False))
     runner = LiveRunner(
         cfg,
         strategy,
         engine,
         svc,
-        skip_duplicate_bars=bool(getattr(args, "skip_duplicate_bars", False)),
+        skip_duplicate_bars=skip_dups,
     )
 
     iterations = 1 if args.once else args.max_iterations
@@ -352,6 +387,87 @@ def cmd_live(args) -> int:
                       f"conf={step.decision.confidence:.2f} -> {status}")
         if i + 1 < iterations:
             time.sleep(max(1, args.interval))
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# portfolio-backtest (multi-asset)
+# --------------------------------------------------------------------------- #
+def cmd_portfolio_backtest(args) -> int:
+    from .agents.cross_sectional import (
+        AgentUniverseAdapter,
+        CrossSectionalConfig,
+        CrossSectionalMomentumStrategy,
+    )
+    from .agents.pipeline import build_strategy
+    from .backtest.multi_asset import MultiAssetBacktestEngine
+    from .data.service import make_service
+
+    cfg = _load(args)
+    if getattr(args, "trade_at", None):
+        cfg.backtest.trade_at = args.trade_at
+    if getattr(args, "exclude_warmup", False):
+        cfg.backtest.exclude_warmup_from_metrics = True
+
+    start = _parse_date(args.start) or (_utcnow() - timedelta(days=730))
+    end = _parse_date(args.end) or _utcnow()
+    symbols = args.symbols or cfg.data.universe
+
+    svc = make_service(cfg)
+    bars_by_sym = {}
+    _section(f"Multi-asset data: {len(symbols)} symbol(s) {start.date()} -> {end.date()}")
+    for sym in symbols:
+        try:
+            bars = svc.history(sym, start, end, timeframe=cfg.data.timeframe)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  skip {sym}: {type(exc).__name__}: {exc}")
+            continue
+        if bars:
+            bars_by_sym[sym] = bars
+            print(f"  {sym:<10} {len(bars):>5} bars via {svc.last_provider}")
+
+    if not bars_by_sym:
+        print("  error: no symbols loaded")
+        return 2
+
+    if args.strategy == "agent":
+        strategy = AgentUniverseAdapter(
+            lambda: build_strategy(cfg),
+            max_gross_exposure=args.max_gross,
+        )
+    else:
+        strategy = CrossSectionalMomentumStrategy(
+            CrossSectionalConfig(
+                top_k=args.top_k,
+                lookback_bars=args.lookback,
+                skip_bars=args.skip,
+                rebalance_every=args.rebalance_every,
+                max_gross_exposure=args.max_gross,
+            )
+        )
+
+    engine = MultiAssetBacktestEngine(
+        cfg.backtest.to_contract(),
+        max_gross_exposure=args.max_gross,
+    )
+    result = engine.run(
+        bars_by_sym,
+        strategy,
+        timeframe=cfg.data.timeframe,
+        periods_per_year=cfg.backtest.periods_per_year,
+        risk_free_rate=cfg.backtest.risk_free_rate,
+    )
+    m = result.metrics
+    _section(f"Portfolio backtest: {strategy.name} ({len(result.symbols)} symbols)")
+    _kv("total_return", f"{m['total_return']:+.2%}  (equal-weight b&h {m['benchmark_total_return']:+.2%})")
+    _kv("cagr", f"{m['cagr']:+.2%}  (excess {m['excess_return']:+.2%})")
+    _kv("sharpe / sortino", f"{m['sharpe']:+.2f} / {m['sortino']:+.2f}")
+    _kv("max_drawdown", f"{m['max_drawdown']:.2%}  (b&h {m['benchmark_max_drawdown']:.2%})")
+    _kv("trades / exposure", f"{int(m['num_trades'])} / {m['exposure']:.1%}")
+    if result.symbol_pnl:
+        _section("Symbol PnL attribution")
+        for sym, pnl in sorted(result.symbol_pnl.items(), key=lambda kv: kv[1], reverse=True):
+            _kv(sym, f"{pnl:+,.2f}")
     return 0
 
 
@@ -418,7 +534,26 @@ def build_parser() -> argparse.ArgumentParser:
                     help="cap bars passed in MarketContext to a sliding window")
     sp.add_argument("--intrabar-stops", action="store_true",
                     help="simulate intrabar stop-loss / take-profit against bar low/high")
+    sp.add_argument("--exclude-warmup", action="store_true",
+                    help="exclude flat warmup bars from reported metrics")
+    sp.add_argument("--polymarket", action="store_true",
+                    help="attach causal Polymarket prediction-market signals")
     sp.set_defaults(func=cmd_backtest)
+
+    sp = sub.add_parser("portfolio-backtest", help="run a multi-asset portfolio backtest")
+    common(sp)
+    sp.add_argument("--symbols", nargs="+", default=None)
+    sp.add_argument("--start", default=None)
+    sp.add_argument("--end", default=None)
+    sp.add_argument("--strategy", choices=["xsec", "agent"], default="xsec")
+    sp.add_argument("--top-k", type=int, default=3)
+    sp.add_argument("--lookback", type=int, default=180)
+    sp.add_argument("--skip", type=int, default=7)
+    sp.add_argument("--rebalance-every", type=int, default=7)
+    sp.add_argument("--max-gross", type=float, default=1.0)
+    sp.add_argument("--trade-at", choices=["close", "next_open"], default=None)
+    sp.add_argument("--exclude-warmup", action="store_true")
+    sp.set_defaults(func=cmd_portfolio_backtest)
 
     sp = sub.add_parser("analyze", help="one auditable decision for the latest bar")
     common(sp)
@@ -426,6 +561,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--asof", default=None)
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--verbose", action="store_true")
+    sp.add_argument("--polymarket", action="store_true",
+                    help="attach live/cached Polymarket signals")
     sp.set_defaults(func=cmd_analyze)
 
     sp = sub.add_parser("broker", help="inspect the execution broker")
@@ -444,7 +581,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("live", help="decision -> risk -> execution loop (paper by default)")
     common(sp)
     sp.add_argument("--symbols", nargs="*", default=None)
-    sp.add_argument("--paper", action="store_true", help="force paper broker + preview")
+    sp.add_argument("--paper", action="store_true", help="force paper broker")
+    sp.add_argument("--fill", action="store_true",
+                    help="with --paper, simulate persistent fills instead of preview-only")
+    sp.add_argument("--force", action="store_true",
+                    help="re-evaluate even if the latest closed bar was already processed")
+    sp.add_argument("--polymarket", action="store_true",
+                    help="attach live Polymarket signals")
     sp.add_argument("--once", action="store_true", help="single iteration")
     sp.add_argument("--max-iterations", type=int, default=1)
     sp.add_argument("--interval", type=int, default=60, help="seconds between iterations")

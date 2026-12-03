@@ -451,6 +451,32 @@ class ExecutionEngine:
                 adjustments.append("sell quantity clamped to held quantity (no shorting)")
                 checks["no_short"].update({"clamped": True, "held_qty": held_qty})
 
+        # ---- buying-power pre-check (before touching daily quotas) -------- #
+        if side is OrderSide.BUY:
+            bp = _to_float(snapshot.buying_power)
+            if bp is None or bp <= 0.0:
+                bp = _to_float(snapshot.cash)
+            if bp is not None and bp >= 0.0:
+                requested_bp = qty * price
+                if requested_bp > bp + 1e-9:
+                    if bp < MIN_TRADE_NOTIONAL:
+                        blocks.append(
+                            f"insufficient buying power ({bp:.2f}) for buy of "
+                            f"{requested_bp:.2f} {symbol}"
+                        )
+                        checks["buying_power"] = {"ok": False, "available": round(bp, 4),
+                                                  "requested": round(requested_bp, 4)}
+                        return None, self._blocked_result(
+                            client_order_id, symbol, side, checks, blocks
+                        ), "blocked"
+                    qty = bp / price
+                    adjustments.append(
+                        f"buy clamped to available buying_power={bp:.2f} "
+                        f"(was {requested_bp:.2f})"
+                    )
+                checks["buying_power"] = {"ok": True, "available": round(bp, 4),
+                                          "requested": round(requested_bp, 4)}
+
         # ---- max_order_notional: clamp, never send oversized orders --------
         requested_notional = qty * price
         if requested_notional > float(self.cfg.max_order_notional) + 1e-9:
@@ -495,14 +521,34 @@ class ExecutionEngine:
         # ---- build the order ----------------------------------------------
         qty = round(qty, 8)
         notional = qty * price
-        order = OrderRequest(
-            symbol=symbol,
-            side=side.value,
-            order_type=OrderType.MARKET.value,
-            qty=qty,
-            client_order_id=client_order_id,
-            reason=self._reason(decision, adjustments),
-        )
+        collar_bps = float(getattr(self.cfg, "limit_collar_bps", 0.0) or 0.0)
+        if collar_bps > 0.0:
+            collar = collar_bps / 10_000.0
+            if side is OrderSide.BUY:
+                ref_px = float(quote.ask) if quote.ask and quote.ask > 0 else price
+                limit_px = round(ref_px * (1.0 + collar), 6)
+            else:
+                ref_px = float(quote.bid) if quote.bid and quote.bid > 0 else price
+                limit_px = round(ref_px * (1.0 - collar), 6)
+            order = OrderRequest(
+                symbol=symbol,
+                side=side.value,
+                order_type=OrderType.LIMIT.value,
+                qty=qty,
+                limit_price=limit_px,
+                client_order_id=client_order_id,
+                reason=self._reason(decision, adjustments),
+            )
+            checks["limit_collar"] = {"bps": collar_bps, "limit_price": limit_px}
+        else:
+            order = OrderRequest(
+                symbol=symbol,
+                side=side.value,
+                order_type=OrderType.MARKET.value,
+                qty=qty,
+                client_order_id=client_order_id,
+                reason=self._reason(decision, adjustments),
+            )
 
         # ---- dry run: preview only, never submit ---------------------------
         if self.cfg.dry_run:
@@ -773,7 +819,6 @@ class ExecutionEngine:
             self._day = today
             self.orders_today = 0
             self.notional_today = 0.0
-
     @staticmethod
     def _parse_event_date(raw_ts: Any):
         if not isinstance(raw_ts, str) or not raw_ts.strip():

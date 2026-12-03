@@ -102,6 +102,17 @@ def current_weight(portfolio: PortfolioState, symbol: str, price: float | None =
     return _clamp(weight, -1.0, 1.0)
 
 
+def _effective_stop_pct(ctx: MarketContext, price: float, cfg: RiskConfig) -> float:
+    """Stop distance as a positive fraction of entry price (ATR-scaled if configured)."""
+    base_stop = float(cfg.stop_loss_pct)
+    atr_mult = float(getattr(cfg, "atr_stop_mult", 0.0) or 0.0)
+    if atr_mult > 0.0 and price > 0.0 and ctx.features:
+        atr = _finite(ctx.features.get("atr_14"))
+        if atr is not None and atr > 0.0:
+            return max(1e-4, (atr_mult * atr) / price)
+    return base_stop
+
+
 def _forced_exit_reason(
     ctx: MarketContext,
     portfolio: PortfolioState,
@@ -122,13 +133,14 @@ def _forced_exit_reason(
         return None
     pnl = position.unrealised_pct(price)
     long_position = qty > 0
+    stop_pct = _effective_stop_pct(ctx, avg_price, cfg)
 
-    if long_position and pnl <= -float(cfg.stop_loss_pct):
+    if long_position and pnl <= -stop_pct:
         return (f"stop-loss triggered: unrealised {pnl:+.2%} breaches "
-                f"-{cfg.stop_loss_pct:.2%}; target forced to 0")
-    if (not long_position) and pnl >= float(cfg.stop_loss_pct):
+                f"-{stop_pct:.2%}; target forced to 0")
+    if (not long_position) and pnl >= stop_pct:
         return (f"stop-loss triggered on short: unrealised {pnl:+.2%} breaches "
-                f"+{cfg.stop_loss_pct:.2%}; target forced to 0")
+                f"+{stop_pct:.2%}; target forced to 0")
     if long_position and pnl >= float(cfg.take_profit_pct):
         return (f"take-profit triggered: unrealised {pnl:+.2%} reaches "
                 f"+{cfg.take_profit_pct:.2%}; target forced to 0")
@@ -246,6 +258,20 @@ def evaluate(
                       f"< cooldown_bars_after_stop {cooldown}; new exposure blocked")
         blocked = True
 
+    # 5b. External tail-risk gate (e.g. Polymarket systemic/macro shock) - #
+    max_tail_prob = float(getattr(cfg, "max_tail_risk_prob", 0.0) or 0.0)
+    if max_tail_prob > 0.0 and _increases(target, current) and getattr(ctx, "signals", ()):
+        tail_probs = [
+            float(sig.value) for sig in ctx.signals
+            if sig.metric == "tail_risk" and _finite(sig.value) is not None
+        ]
+        if tail_probs and max(tail_probs) >= max_tail_prob - _EPS:
+            vetoes.append(
+                f"tail-risk probability {max(tail_probs):.1%} >= max_tail_risk_prob "
+                f"{max_tail_prob:.1%}; new exposure blocked"
+            )
+            blocked = True
+
     if blocked:
         held = _clamp(current, floor, max_weight)
         notes.append(f"risk veto -> holding current exposure {held:.2%} "
@@ -276,11 +302,12 @@ def evaluate(
             candidate = _finite(position.avg_price)
             if candidate is not None and candidate > 0:
                 entry = candidate
+        stop_pct = _effective_stop_pct(ctx, entry, cfg)
         if target > 0:
-            stop_loss = entry * (1.0 - float(cfg.stop_loss_pct))
+            stop_loss = entry * (1.0 - stop_pct)
             take_profit = entry * (1.0 + float(cfg.take_profit_pct))
         else:
-            stop_loss = entry * (1.0 + float(cfg.stop_loss_pct))
+            stop_loss = entry * (1.0 + stop_pct)
             take_profit = entry * (1.0 - float(cfg.take_profit_pct))
         notes.append(f"target {target:.2%} (current {current:.2%}), entry reference "
                      f"{entry:.4f}, drawdown {drawdown:.2%}")

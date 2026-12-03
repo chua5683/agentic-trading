@@ -103,6 +103,12 @@ class YahooProvider:
         lows = quote.get("low") or []
         closes = quote.get("close") or []
         volumes = quote.get("volume") or []
+        adj_blocks = indicators.get("adjclose") or []
+        adj_closes = (
+            adj_blocks[0].get("adjclose")
+            if adj_blocks and isinstance(adj_blocks[0], dict)
+            else None
+        ) or []
 
         bars: list[Bar] = []
         for i, epoch in enumerate(timestamps):
@@ -117,15 +123,37 @@ class YahooProvider:
                 continue  # Yahoo pads holidays / halts with nulls
             volume = volumes[i] if i < len(volumes) and volumes[i] is not None else 0.0
             try:
+                o_f = float(open_)
+                h_f = float(high)
+                l_f = float(low)
+                c_f = float(close)
+                v_f = float(volume)
+                # Apply split/dividend adjustment ratio when Yahoo supplies adjclose
+                # so stock splits (e.g. 10:1) never look like -90% crashes.
+                if (
+                    timeframe == "1d"
+                    and i < len(adj_closes)
+                    and adj_closes[i] is not None
+                    and c_f > 0.0
+                ):
+                    adj_c = float(adj_closes[i])
+                    if adj_c > 0.0:
+                        ratio = adj_c / c_f
+                        o_f *= ratio
+                        h_f *= ratio
+                        l_f *= ratio
+                        c_f = adj_c
+                        if ratio > 0.0:
+                            v_f /= ratio
                 ts = datetime.fromtimestamp(int(epoch), tz=timezone.utc)
                 bars.append(
                     Bar(
                         ts=ts,
-                        open=float(open_),
-                        high=float(high),
-                        low=float(low),
-                        close=float(close),
-                        volume=float(volume),
+                        open=o_f,
+                        high=h_f,
+                        low=l_f,
+                        close=c_f,
+                        volume=v_f,
                     )
                 )
             except (TypeError, ValueError, OverflowError, OSError):

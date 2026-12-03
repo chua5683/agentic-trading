@@ -142,6 +142,30 @@ class SmoothedConsensusPolicy:
     def state(self, symbol: str) -> _PolicyState | None:
         return self._states.get(symbol)
 
+    def export_state(self) -> dict[str, dict[str, Any]]:
+        return {
+            sym: {
+                "smoothed": st.smoothed,
+                "direction": int(st.direction),
+                "bars_in_direction": int(st.bars_in_direction),
+            }
+            for sym, st in self._states.items()
+        }
+
+    def load_state(self, data: Any) -> None:
+        self._states.clear()
+        if not isinstance(data, dict):
+            return
+        for sym, raw in data.items():
+            if not isinstance(raw, dict):
+                continue
+            smoothed = raw.get("smoothed")
+            self._states[str(sym)] = _PolicyState(
+                smoothed=None if smoothed is None else float(smoothed),
+                direction=int(raw.get("direction", 0)),
+                bars_in_direction=int(raw.get("bars_in_direction", 0)),
+            )
+
     @staticmethod
     def regime_down(features: Any) -> bool:
         """Primary-trend gate: True when price has broken below SMA200.
@@ -310,16 +334,20 @@ class AgentStrategy:
         # Keyed by symbol: one strategy instance drives every symbol in the live
         # loop, and a stop in BTC must not cooldown ETH.
         self._bars_since_stop: dict[str, int] = {}
+        self._bars_held: dict[str, int] = {}
         #: Causal smoothing + hysteresis overlay between debate and trader.
         self._policy = SmoothedConsensusPolicy()
         self.decisions: int = 0
         self.risk_vetoes: int = 0
 
     def export_state(self) -> dict[str, Any]:
-        """Return a JSON-safe snapshot of stateful strategy memory (policy + cooldowns)."""
+        """Return a JSON-safe snapshot of stateful strategy memory (policy + cooldowns + holds)."""
         return {
             "policy": self._policy.export_state(),
             "bars_since_stop": {str(k): int(v) for k, v in self._bars_since_stop.items()},
+            "bars_held": {str(k): int(v) for k, v in self._bars_held.items()},
+            "decisions": int(self.decisions),
+            "risk_vetoes": int(self.risk_vetoes),
         }
 
     def load_state(self, data: Any) -> None:
@@ -336,6 +364,22 @@ class AgentStrategy:
                 if parsed is not None and parsed >= 0:
                     restored[str(symbol)] = parsed
             self._bars_since_stop = restored
+        raw_held = data.get("bars_held")
+        if isinstance(raw_held, dict):
+            restored_held: dict[str, int] = {}
+            for symbol, value in raw_held.items():
+                parsed = _safe_int(value)
+                if parsed is not None and parsed >= 0:
+                    restored_held[str(symbol)] = parsed
+            self._bars_held = restored_held
+        if "decisions" in data:
+            parsed_d = _safe_int(data.get("decisions"))
+            if parsed_d is not None and parsed_d >= 0:
+                self.decisions = parsed_d
+        if "risk_vetoes" in data:
+            parsed_v = _safe_int(data.get("risk_vetoes"))
+            if parsed_v is not None and parsed_v >= 0:
+                self.risk_vetoes = parsed_v
 
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -390,6 +434,16 @@ class AgentStrategy:
         effective_bars_since_stop: Any = meta.get("bars_since_stop", stored_bars_since_stop)
         if effective_bars_since_stop is not None:
             meta["bars_since_stop"] = effective_bars_since_stop
+
+        # Track bars held for RiskConfig.max_bars_hold (respect explicit caller meta).
+        has_position = abs(portfolio.qty(ctx.symbol)) > 1e-12
+        if "bars_held" not in meta:
+            if has_position:
+                held_now = self._bars_held.get(ctx.symbol, 0) + 1
+                self._bars_held[ctx.symbol] = held_now
+                meta["bars_held"] = held_now
+            else:
+                self._bars_held.pop(ctx.symbol, None)
         bar_ctx = replace(ctx, meta=meta)
 
         # 3) trader -- deterministic vol-targeted sizing; LLM may only de-risk.
@@ -408,6 +462,7 @@ class AgentStrategy:
         )
         if forced_exit or external_stop:
             self._bars_since_stop[ctx.symbol] = 0
+            self._bars_held.pop(ctx.symbol, None)
             # A risk-mandated exit invalidates the long thesis: require fresh
             # confirmation before re-entering rather than buying the dip.
             self._policy.force_flat(ctx.symbol)

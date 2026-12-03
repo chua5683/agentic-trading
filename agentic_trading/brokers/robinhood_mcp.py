@@ -593,9 +593,30 @@ def _extract_orders(payload: Any) -> list[Mapping[str, Any]]:
     return []
 
 
-def _parse_account(payload: Any) -> AccountSnapshot:
-    positions: dict[str, Position] = {}
+def _is_crypto_symbol(symbol: str) -> bool:
+    s = str(symbol or "").strip().upper()
+    return s.endswith(("-USD", "-USDT", "-USDC"))
+
+
+def _select_account_subtree(payload: Any, account_id: str | None) -> Any:
+    """When payload contains multiple accounts and ``account_id`` is set, pick that account."""
+    if not account_id:
+        return payload
+    target = str(account_id).strip().lower()
+    if not target:
+        return payload
     for mapping in _walk(payload):
+        for key in _ACCOUNT_ID_KEYS:
+            val = _find_str({k: v for k, v in mapping.items() if _norm_key(k) == _norm_key(key)}, (key,))
+            if val and val.strip().lower() == target:
+                return mapping
+    return payload
+
+
+def _parse_account(payload: Any, *, account_id: str | None = None) -> AccountSnapshot:
+    scoped = _select_account_subtree(payload, account_id)
+    positions: dict[str, Position] = {}
+    for mapping in _walk(scoped):
         symbol = _find_str(mapping, _SYMBOL_KEYS)
         if not symbol:
             continue
@@ -611,10 +632,10 @@ def _parse_account(payload: Any) -> AccountSnapshot:
             positions[symbol] = Position(symbol=symbol, qty=float(qty),
                                          avg_price=float(avg or 0.0))
 
-    cash = _find_number(payload, _CASH_KEYS)
-    equity = _find_number(payload, _EQUITY_KEYS)
-    buying_power = _find_number(payload, _BUYING_POWER_KEYS)
-    account_id = _find_str(payload, _ACCOUNT_ID_KEYS) or "robinhood-mcp"
+    cash = _find_number(scoped, _CASH_KEYS)
+    equity = _find_number(scoped, _EQUITY_KEYS)
+    buying_power = _find_number(scoped, _BUYING_POWER_KEYS)
+    resolved_account_id = _find_str(scoped, _ACCOUNT_ID_KEYS) or account_id or "robinhood-mcp"
 
     if equity is None and cash is not None:
         equity = cash + sum(position.qty * position.avg_price
@@ -628,7 +649,7 @@ def _parse_account(payload: Any) -> AccountSnapshot:
             "field was present; refusing to invent balances"
         )
     return AccountSnapshot(
-        account_id=account_id,
+        account_id=resolved_account_id,
         cash=float(cash if cash is not None else 0.0),
         equity=float(equity if equity is not None else 0.0),
         buying_power=float(buying_power if buying_power is not None
@@ -727,6 +748,17 @@ class RobinhoodMCPBroker:
             self.client.initialize()
         tools = self.client.list_tools()
         discovered = _classify_tools(tools)
+        # Track asset-class specific order tools so crypto and equity don't shadow each other.
+        self._asset_order_tools: dict[str, str] = {}
+        for tool in tools:
+            tname = str(tool.get("name") or "").strip()
+            ttext = f"{tname} {tool.get('description') or ''}".lower()
+            if tname and _tool_matches_cap("submit_order", tname, ttext):
+                low = tname.lower()
+                if "crypto" in low and "crypto" not in self._asset_order_tools:
+                    self._asset_order_tools["crypto"] = tname
+                elif "equity" in low and "equity" not in self._asset_order_tools:
+                    self._asset_order_tools["equity"] = tname
         discovered.update(self._overrides)
         self.tool_map = discovered
         self._schemas = {
@@ -769,7 +801,7 @@ class RobinhoodMCPBroker:
             )
         schema = self._schemas.get(tool, {})
         raw = self.client.call_tool(tool, _account_arguments(schema, self.account_id))
-        return _parse_account(_tool_payload(raw))
+        return _parse_account(_tool_payload(raw), account_id=self.account_id)
 
     def get_quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         if not symbols:
@@ -824,7 +856,12 @@ class RobinhoodMCPBroker:
         except AgenticTradingError as exc:
             return self._unknown(client_order_id, request,
                                  f"MCP discovery failed: {exc}")
-        tool = self.tool_map.get("submit_order")
+        asset_tools = getattr(self, "_asset_order_tools", {})
+        asset_class = "crypto" if _is_crypto_symbol(request.symbol) else "equity"
+        if "submit_order" in self._overrides:
+            tool = self.tool_map.get("submit_order")
+        else:
+            tool = asset_tools.get(asset_class) or self.tool_map.get("submit_order")
         if not tool:
             return self._unknown(
                 client_order_id, request,
@@ -926,7 +963,13 @@ class RobinhoodMCPBroker:
 # --------------------------------------------------------------------------- #
 # Factory
 # --------------------------------------------------------------------------- #
-def build_broker(cfg: ExecutionConfig, data_cfg: Any = None) -> Broker:
+def build_broker(
+    cfg: ExecutionConfig,
+    data_cfg: Any = None,
+    *,
+    backtest_cfg: Any = None,
+    paper_state_path: str | None = None,
+) -> Broker:
     """Build the broker selected by ``cfg``, failing *closed*.
 
     * ``broker: robinhood`` -> :class:`RobinhoodMCPBroker`.  Its live-order flag
@@ -939,8 +982,9 @@ def build_broker(cfg: ExecutionConfig, data_cfg: Any = None) -> Broker:
     name = (cfg.broker or "").strip().lower()
     if name in ("robinhood", "rh", "mcp"):
         return RobinhoodMCPBroker(cfg, live=cfg.live_enabled(), tool_map=_env_tool_map())
+    contract_bt = backtest_cfg.to_contract() if hasattr(backtest_cfg, "to_contract") else backtest_cfg
     if name in ("paper", "sim", "simulated", ""):
-        return PaperBroker()
+        return PaperBroker(cfg=contract_bt, state_path=paper_state_path)
     log.warning("unknown execution.broker %r; falling back to PaperBroker for safety",
                 cfg.broker)
-    return PaperBroker()
+    return PaperBroker(cfg=contract_bt, state_path=paper_state_path)

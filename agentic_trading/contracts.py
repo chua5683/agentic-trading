@@ -20,22 +20,28 @@ from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 __all__ = [
     "Action",
     "Bar",
+    "ExternalSignal",
     "MarketContext",
+    "UniverseContext",
     "Stance",
     "DebateResult",
     "TradeProposal",
     "RiskDecision",
     "PortfolioDecision",
+    "UniverseDecision",
     "Position",
     "PortfolioState",
     "Trade",
     "BacktestConfig",
     "BacktestResult",
+    "MultiAssetBacktestResult",
     "METRIC_KEYS",
     "REQUIRED_FEATURES",
     "SUPPORTED_TIMEFRAMES",
     "DataProvider",
+    "SignalProvider",
     "DecisionStrategy",
+    "PortfolioStrategy",
     "OrderSide",
     "OrderType",
     "OrderStatus",
@@ -115,6 +121,38 @@ REQUIRED_FEATURES: tuple[str, ...] = (
 
 
 @dataclass(frozen=True, slots=True)
+class ExternalSignal:
+    """Point-in-time non-OHLCV signal (prediction markets, derivatives, macro, events).
+
+    Causality contract: ``asof`` is timezone-aware UTC and must always be
+    ``<=`` the decision bar's close timestamp.
+    """
+
+    source: str                      # e.g. "polymarket", "funding", "deribit", "fred"
+    symbol: str                      # e.g. "BTC-USD", "ETH-USD", "MACRO"
+    metric: str                      # e.g. "directional_prob", "tail_risk", "catalyst_uncertainty"
+    value: float
+    asof: datetime
+    delta_24h: float | None = None
+    delta_7d: float | None = None
+    liquidity: float | None = None
+    meta: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "symbol": self.symbol,
+            "metric": self.metric,
+            "value": float(self.value),
+            "asof": self.asof.isoformat(),
+            "delta_24h": None if self.delta_24h is None else float(self.delta_24h),
+            "delta_7d": None if self.delta_7d is None else float(self.delta_7d),
+            "liquidity": None if self.liquidity is None else float(self.liquidity),
+            "meta": dict(self.meta),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class MarketContext:
     """Everything an agent is allowed to know at decision time.
 
@@ -129,6 +167,7 @@ class MarketContext:
     timeframe: str = "1d"
     provider: str = "unknown"
     meta: Mapping[str, Any] = field(default_factory=dict)
+    signals: tuple[ExternalSignal, ...] = ()
 
     @property
     def last_close(self) -> float:
@@ -143,6 +182,40 @@ class MarketContext:
 
     def window(self, n: int) -> tuple[Bar, ...]:
         return self.bars[-n:] if n > 0 else self.bars
+
+    def signals_for(
+        self,
+        *,
+        source: str | None = None,
+        metric: str | None = None,
+        symbol: str | None = None,
+    ) -> list[ExternalSignal]:
+        """Filter attached external signals by source/metric/symbol."""
+        out: list[ExternalSignal] = []
+        for sig in self.signals:
+            if source is not None and sig.source != source:
+                continue
+            if metric is not None and sig.metric != metric:
+                continue
+            if symbol is not None and sig.symbol != symbol:
+                continue
+            out.append(sig)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class UniverseContext:
+    """Point-in-time multi-asset snapshot handed to a :class:`PortfolioStrategy`."""
+
+    asof: datetime
+    contexts: Mapping[str, MarketContext]
+    timeframe: str = "1d"
+    signals: tuple[ExternalSignal, ...] = ()
+    meta: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def symbols(self) -> list[str]:
+        return list(self.contexts.keys())
 
 
 # --------------------------------------------------------------------------- #
@@ -288,6 +361,24 @@ class PortfolioDecision:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class UniverseDecision:
+    """Multi-asset portfolio target weights at a single timestamp."""
+
+    asof: datetime
+    target_weights: Mapping[str, float]
+    decisions: Mapping[str, PortfolioDecision] = field(default_factory=dict)
+    diagnostics: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "asof": self.asof.isoformat(),
+            "target_weights": {sym: round(float(w), 6) for sym, w in self.target_weights.items()},
+            "decisions": {sym: d.to_dict() for sym, d in self.decisions.items()},
+            "diagnostics": dict(self.diagnostics),
+        }
+
+
 # --------------------------------------------------------------------------- #
 # Portfolio / execution
 # --------------------------------------------------------------------------- #
@@ -370,6 +461,7 @@ class BacktestConfig:
     trade_at: str = "close"        # "close" | "next_open"
     context_bars: int | None = None  # None -> full prefix; positive int -> O(1) sliding window
     intrabar_stops: bool = False   # check bar low/high against active stop_loss / take_profit
+    exclude_warmup_from_metrics: bool = False
 
     def __post_init__(self) -> None:
         if self.initial_cash <= 0:
@@ -426,8 +518,47 @@ class BacktestResult:
         }
 
 
+@dataclass
+class MultiAssetBacktestResult:
+    """Container returned by :class:`MultiAssetBacktestEngine`."""
+
+    symbols: list[str]
+    timeframe: str
+    initial_cash: float
+    equity_curve: list[tuple[datetime, float]]
+    benchmark_curve: list[tuple[datetime, float]]
+    trades: list[Trade]
+    decisions: list[UniverseDecision]
+    metrics: dict[str, float]
+    weights_history: list[tuple[datetime, dict[str, float]]] = field(default_factory=list)
+    symbol_pnl: dict[str, float] = field(default_factory=dict)
+    config: BacktestConfig | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbols": list(self.symbols),
+            "timeframe": self.timeframe,
+            "initial_cash": self.initial_cash,
+            "metrics": dict(self.metrics),
+            "num_trades": len(self.trades),
+            "num_decisions": len(self.decisions),
+            "symbol_pnl": {k: round(float(v), 4) for k, v in self.symbol_pnl.items()},
+            "equity_curve": [[t.isoformat(), round(v, 4)] for t, v in self.equity_curve],
+            "benchmark_curve": [[t.isoformat(), round(v, 4)] for t, v in self.benchmark_curve],
+            "trades": [
+                {"asof": t.asof.isoformat(), "symbol": t.symbol, "side": t.side,
+                 "qty": round(t.qty, 8), "price": round(t.price, 6),
+                 "fee": round(t.fee, 6), "notional": round(t.notional, 4),
+                 "reason": t.reason}
+                for t in self.trades
+            ],
+        }
+
+
 # --------------------------------------------------------------------------- #
-# Protocols (the two seams)
+# Protocols (the seams)
 # --------------------------------------------------------------------------- #
 @runtime_checkable
 class DataProvider(Protocol):
@@ -452,12 +583,39 @@ class DataProvider(Protocol):
 
 
 @runtime_checkable
+class SignalProvider(Protocol):
+    """Adapter interface for point-in-time external / alternative data signals."""
+
+    name: str
+
+    def fetch_signals(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[ExternalSignal]: ...
+
+
+@runtime_checkable
 class DecisionStrategy(Protocol):
-    """The only thing the backtest engine knows about the agent."""
+    """The only thing the single-asset backtest engine knows about the agent."""
 
     name: str
 
     def decide(self, ctx: MarketContext, portfolio: PortfolioState) -> PortfolioDecision: ...
+
+
+@runtime_checkable
+class PortfolioStrategy(Protocol):
+    """The only thing the multi-asset backtest engine knows about a portfolio strategy."""
+
+    name: str
+
+    def decide_universe(
+        self,
+        ctx: UniverseContext,
+        portfolio: PortfolioState,
+    ) -> UniverseDecision: ...
 
 
 def as_plain(obj: Any) -> Any:

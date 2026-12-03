@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 __all__ = ["DataConfig", "LLMConfig", "RiskConfig", "AgentConfig", "BacktestRunConfig",
-           "ExecutionConfig", "AppConfig"]
+           "ExecutionConfig", "SignalsConfig", "AppConfig"]
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -110,6 +110,8 @@ class RiskConfig:
     allow_short: bool = False
     max_bars_hold: int = 0                  # 0 disables the time stop
     cooldown_bars_after_stop: int = 2
+    atr_stop_mult: float = 0.0              # >0 enables volatility-scaled ATR stop (e.g. 2.5)
+    max_tail_risk_prob: float = 0.0         # >0 scales/blocks new risk when external tail_risk spikes
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "RiskConfig":
@@ -176,7 +178,9 @@ class ExecutionConfig:
     audit_log_path: str = str(_REPO_ROOT / "reports" / "orders.jsonl")
     kill_switch_file: str = str(_REPO_ROOT / "STOP_TRADING")
     live_state_path: str = str(_REPO_ROOT / "reports" / "live_state.json")
+    state_db_path: str = str(_REPO_ROOT / "reports" / "runtime_state.sqlite3")
     paper_state_path: str = ""               # optional JSON persistence for PaperBroker
+    limit_collar_bps: float = 0.0            # >0 sends marketable LIMIT collar instead of bare MARKET
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "ExecutionConfig":
@@ -227,6 +231,7 @@ class BacktestRunConfig:
     trade_at: str = "close"               # "close" | "next_open"
     context_bars: int | None = None       # None -> full prefix; int -> sliding window
     intrabar_stops: bool = False
+    exclude_warmup_from_metrics: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BacktestRunConfig":
@@ -240,7 +245,25 @@ class BacktestRunConfig:
             slippage_bps=self.slippage_bps, allow_short=self.allow_short,
             warmup_bars=self.warmup_bars, trade_at=self.trade_at,
             context_bars=self.context_bars, intrabar_stops=self.intrabar_stops,
+            exclude_warmup_from_metrics=self.exclude_warmup_from_metrics,
         )
+
+
+@dataclass
+class SignalsConfig:
+    """Configuration for external / alternative data signals (Polymarket, etc.)."""
+
+    enabled: bool = False
+    polymarket_enabled: bool = True
+    polymarket_min_liquidity: float = 10_000.0
+    polymarket_max_markets: int = 12
+    cache_dir: str = str(_REPO_ROOT / "data_cache" / "signals")
+    timeout_s: float = 20.0
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "SignalsConfig":
+        base = cls()
+        return cls(**{f.name: _f(d, f.name, getattr(base, f.name)) for f in fields(cls)})
 
 
 @dataclass
@@ -251,6 +274,7 @@ class AppConfig:
     agents: AgentConfig = field(default_factory=AgentConfig)
     backtest: BacktestRunConfig = field(default_factory=BacktestRunConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    signals: SignalsConfig = field(default_factory=SignalsConfig)
     seed: int = 7
 
     @classmethod
@@ -263,6 +287,7 @@ class AppConfig:
             agents=AgentConfig.from_dict(d.get("agents") or {}),
             backtest=BacktestRunConfig.from_dict(d.get("backtest") or {}),
             execution=ExecutionConfig.from_dict(d.get("execution") or {}),
+            signals=SignalsConfig.from_dict(d.get("signals") or {}),
             seed=int(d.get("seed", 7)),
         )
 
