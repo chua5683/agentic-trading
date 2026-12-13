@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>AgenticTrading Workbench</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #121826;
+    --panel-2: #182032;
+    --border: #243047;
+    --text: #e6edf7;
+    --muted: #8ea0bc;
+    --accent: #3b82f6;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --green: #10b981;
+    --green-soft: rgba(16, 185, 129, 0.15);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.16);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.16);
+    --purple: #a855f7;
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: -0.01em;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 10px var(--green);
+  }
+  .badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+  }
+  .pill.safe { background: var(--green-soft); border-color: rgba(16,185,129,.35); color: var(--green); }
+  .pill.warn { background: var(--amber-soft); border-color: rgba(245,158,11,.35); color: var(--amber); }
+  .pill.info { background: var(--accent-soft); border-color: rgba(59,130,246,.35); color: #93c5fd; }
+
+  nav.tabs {
+    display: flex;
+    gap: 6px;
+    padding: 10px 22px 0;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  nav.tabs button {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    padding: 10px 14px;
+    font-weight: 600;
+    font-size: 13.5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color .15s, border-color .15s;
+  }
+  nav.tabs button:hover { color: var(--text); }
+  nav.tabs button.active {
+    color: var(--text);
+    border-bottom-color: var(--accent);
+  }
+
+  main { max-width: 1440px; margin: 0 auto; padding: 18px 22px 48px; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 320px 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .card + .card { margin-top: 14px; }
+  .card h3 {
+    margin: 0 0 12px;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .field { margin-bottom: 11px; }
+  .field label {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12.5px; color: var(--muted); margin-bottom: 4px;
+  }
+  .field label .val { font-family: var(--mono); color: var(--text); font-weight: 600; }
+  input[type="text"], input[type="date"], input[type="number"], select {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 13px;
+    font-family: var(--sans);
+  }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .check {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; color: var(--text); margin: 7px 0; cursor: pointer;
+  }
+  .check input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 9px 14px; border-radius: 8px; border: 1px solid transparent;
+    font-weight: 600; font-size: 13px; cursor: pointer;
+    transition: opacity .15s, transform .05s;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.5; cursor: wait; }
+  .btn.primary { background: var(--accent); color: #fff; width: 100%; }
+  .btn.secondary { background: var(--panel-2); border-color: var(--border); color: var(--text); }
+  .btn.danger { background: var(--red-soft); border-color: rgba(239,68,68,.4); color: #fca5a5; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; width: auto; }
+
+  .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .chip {
+    padding: 4px 9px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+    cursor: pointer; user-select: none;
+  }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); color: #bfdbfe; }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .kpi {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 13px;
+  }
+  .kpi .k-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .k-val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-top: 3px; }
+  .kpi .k-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-family: var(--mono); }
+  .pos { color: var(--green); }
+  .neg { color: var(--red); }
+  .neu { color: var(--text); }
+
+  .chart-wrap {
+    position: relative;
+    background: #0d1320;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    min-height: 270px;
+  }
+  .chart-wrap svg { width: 100%; height: 260px; display: block; }
+  .chart-legend {
+    display: flex; gap: 16px; font-size: 12px; color: var(--muted);
+    margin-bottom: 6px; align-items: center; flex-wrap: wrap;
+  }
+  .legend-dot { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+  .tooltip {
+    position: absolute; pointer-events: none; display: none;
+    background: rgba(11, 15, 23, 0.95);
+    border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px;
+    font-size: 12px; font-family: var(--mono);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    z-index: 10;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td {
+    text-align: left; padding: 7px 9px;
+    border-bottom: 1px solid var(--border);
+  }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  tbody tr:hover { background: rgba(59, 130, 246, 0.08); }
+  tbody tr.clickable { cursor: pointer; }
+  .table-scroll { max-height: 310px; overflow-y: auto; }
+
+  .tag {
+    display: inline-block; padding: 2px 7px; border-radius: 5px;
+    font-size: 11px; font-weight: 700; text-transform: uppercase; font-family: var(--mono);
+  }
+  .tag.buy, .tag.bullish, .tag.approved, .tag.filled { background: var(--green-soft); color: var(--green); }
+  .tag.sell, .tag.bearish, .tag.vetoed, .tag.rejected, .tag.blocked { background: var(--red-soft); color: var(--red); }
+  .tag.hold, .tag.neutral, .tag.noop, .tag.preview { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+
+  .analyst-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .analyst-card {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px;
+  }
+  .analyst-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .bar-track {
+    height: 6px; border-radius: 999px; background: #0b0f17; overflow: hidden; margin: 6px 0;
+  }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width .2s; }
+  .rationale { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  .debate-meter {
+    position: relative; height: 14px; border-radius: 999px;
+    background: linear-gradient(90deg, rgba(239,68,68,.35) 0%, #1e293b 50%, rgba(16,185,129,.35) 100%);
+    border: 1px solid var(--border); margin: 10px 0;
+  }
+  .debate-marker {
+    position: absolute; top: -4px; width: 6px; height: 20px; border-radius: 3px;
+    background: #fff; box-shadow: 0 0 8px rgba(255,255,255,.7);
+    transform: translateX(-50%); transition: left .2s;
+  }
+
+  .pnl-bar-row {
+    display: grid; grid-template-columns: 90px 1fr 90px;
+    align-items: center; gap: 10px; margin: 7px 0; font-family: var(--mono); font-size: 12.5px;
+  }
+  .pnl-track {
+    height: 12px; background: #0b0f17; border-radius: 6px; overflow: hidden;
+    border: 1px solid var(--border);
+  }
+
+  .error-banner {
+    display: none;
+    background: var(--red-soft); border: 1px solid rgba(239,68,68,.45);
+    color: #fecaca; padding: 10px 14px; border-radius: 8px;
+    margin-bottom: 14px; font-size: 13px;
+  }
+  .sub-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+  .divider { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <span>AgenticTrading Workbench</span>
+    <span class="pill" id="hdr-version">v0.1.0</span>
+  </div>
+  <div class="badges">
+    <label class="pill info" style="cursor:pointer;">
+      <input type="checkbox" id="global-offline" style="margin:0; accent-color:#3b82f6;" />
+      <span>Offline Synthetic Mode</span>
+    </label>
+    <span class="pill" id="hdr-llm">LLM: deterministic</span>
+    <span class="pill safe" id="hdr-safety">PAPER ONLY · LIVE LOCKED</span>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="active" data-tab="backtest">1. Backtest Lab</button>
+  <button data-tab="portfolio">2. Multi-Asset Portfolio</button>
+  <button data-tab="analyze">3. Decision &amp; Polymarket</button>
+  <button data-tab="paper">4. Paper Trading &amp; Safety</button>
+  <button data-tab="fast">5. Fast Microstructure &amp; MM</button>
+</nav>
+
+<main>
+  <div class="error-banner" id="global-error"></div>
+
+  <!-- ================================================================== -->
+  <!-- TAB 1: SINGLE-ASSET BACKTEST LAB                                   -->
+  <!-- ================================================================== -->
+  <section class="tab-pane active" id="tab-backtest">
+    <div class="layout">
+      <div class="card">
+        <h3>Backtest Controls</h3>
+        <div class="presets">
+          <span class="chip" onclick="applyPreset('2024-01-01','2025-11-01','BTC-USD')">Bull 24–25</span>
+          <span class="chip" onclick="applyPreset('2022-01-01','2023-01-01','BTC-USD')">Bear 2022</span>
+          <span class="chip" onclick="applyPreset('2023-01-01','2024-01-01','ETH-USD')">ETH 2023</span>
+          <span class="chip" onclick="applyPreset('2024-06-01','2026-06-01','SOL-USD')">SOL 2y</span>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>Symbol</label>
+            <input type="text" id="bt-symbol" value="BTC-USD" />
+          </div>
+          <div class="field">
+            <label>Timeframe</label>
+            <select id="bt-tf">
+              <option value="1d" selected>1d (Daily)</option>
+              <option value="1h">1h (Hourly)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>Start</label>
+            <input type="date" id="bt-start" value="2024-01-01" />
+          </div>
+          <div class="field">
+            <label>End</label>
+            <input type="date" id="bt-end" value="2025-11-01" />
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>Fill Timing</label>
+            <select id="bt-trade-at">
+              <option value="next_open" selected>Next Open (Honest)</option>
+              <option value="close">Same-Bar Close</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Costs (fee/slip bps)</label>
+            <div class="row-2">
+              <input type="number" id="bt-fee" value="10" min="0" max="200" />
+              <input type="number" id="bt-slip" value="5" min="0" max="200" />
+            </div>
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" id="bt-intrabar" checked /> Intrabar high/low stops</label>
+        <label class="check"><input type="checkbox" id="bt-exwarmup" checked /> Exclude warmup from metrics</label>
+        <label class="check"><input type="checkbox" id="bt-pm" /> Attach Polymarket signals (live)</label>
+
+        <hr class="divider" />
+        <h3>Deterministic Risk Gate</h3>
+
+        <div class="field">
+          <label>Max Position Weight <span class="val" id="v-maxw">30%</span></label>
+          <input type="range" id="r-maxw" min="0.05" max="1.0" step="0.05" value="0.30" />
+        </div>
+        <div class="field">
+          <label>Min Confidence <span class="val" id="v-minc">0.55</span></label>
+          <input type="range" id="r-minc" min="0.30" max="0.90" step="0.05" value="0.55" />
+        </div>
+        <div class="field">
+          <label>Stop-Loss % <span class="val" id="v-sl">8%</span></label>
+          <input type="range" id="r-sl" min="0.02" max="0.25" step="0.01" value="0.08" />
+        </div>
+        <div class="field">
+          <label>ATR Stop Multiplier (0=fixed) <span class="val" id="v-atr">0.0x</span></label>
+          <input type="range" id="r-atr" min="0" max="5.0" step="0.5" value="0.0" />
+        </div>
+        <div class="field">
+          <label>Take-Profit % <span class="val" id="v-tp">25%</span></label>
+          <input type="range" id="r-tp" min="0.05" max="0.60" step="0.05" value="0.25" />
+        </div>
+        <div class="field">
+          <label>Max Tail-Risk Prob (0=off) <span class="val" id="v-tail">0%</span></label>
+          <input type="range" id="r-tail" min="0" max="0.70" step="0.05" value="0.0" />
+        </div>
+
+        <button class="btn primary" id="btn-run-bt" onclick="runBacktest()">Run Backtest</button>
+      </div>
+
+      <div>
+        <div class="kpi-grid" id="bt-kpis">
+          <div class="kpi"><div class="k-label">Total Return</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Excess vs B&amp;H</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Sharpe / DSR</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Max Drawdown</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Beta / Alpha</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Trades / Vetoes</div><div class="k-val muted">--</div></div>
+        </div>
+
+        <div class="card">
+          <h3>
+            <span>Equity Curve vs Buy &amp; Hold</span>
+            <span class="mono muted" id="bt-meta">Click "Run Backtest" to start</span>
+          </h3>
+          <div class="chart-legend">
+            <span><span class="legend-dot" style="background:#3b82f6"></span>Strategy</span>
+            <span><span class="legend-dot" style="background:#64748b"></span>Buy &amp; Hold</span>
+          </div>
+          <div class="chart-wrap" id="bt-chart">
+            <div class="tooltip" id="bt-tooltip"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sub-tabs">
+            <button class="btn secondary sm" id="st-trades" onclick="showBtSub('trades')">Trades</button>
+            <button class="btn secondary sm" id="st-decisions" onclick="showBtSub('decisions')">Recent Decisions (Click to Inspect)</button>
+          </div>
+          <div id="bt-sub-trades" class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>Date</th><th>Side</th><th class="num">Price</th><th class="num">Notional</th><th class="num">Fee</th><th class="num">Target W</th><th>Reason</th></tr>
+              </thead>
+              <tbody id="bt-trades-body"><tr><td colspan="7" class="muted">No backtest run yet.</td></tr></tbody>
+            </table>
+          </div>
+          <div id="bt-sub-decisions" style="display:none;">
+            <div class="table-scroll" style="max-height:200px;">
+              <table>
+                <thead>
+                  <tr><th>Date</th><th>Action</th><th class="num">Target W</th><th class="num">Net Score</th><th>Risk</th><th>Thesis</th></tr>
+                </thead>
+                <tbody id="bt-decisions-body"></tbody>
+              </table>
+            </div>
+            <div id="bt-decision-detail" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- TAB 2: MULTI-ASSET PORTFOLIO LAB                                   -->
+  <!-- ================================================================== -->
+  <section class="tab-pane" id="tab-portfolio">
+    <div class="layout">
+      <div class="card">
+        <h3>Universe &amp; Portfolio Strategy</h3>
+        <div class="field">
+          <label>Select Symbols</label>
+          <div class="presets" id="pf-chips">
+            <span class="chip on" data-sym="BTC-USD">BTC-USD</span>
+            <span class="chip on" data-sym="ETH-USD">ETH-USD</span>
+            <span class="chip on" data-sym="SOL-USD">SOL-USD</span>
+            <span class="chip on" data-sym="AVAX-USD">AVAX-USD</span>
+            <span class="chip on" data-sym="LINK-USD">LINK-USD</span>
+            <span class="chip" data-sym="DOGE-USD">DOGE-USD</span>
+            <span class="chip" data-sym="ADA-USD">ADA-USD</span>
+          </div>
+          <div class="row-2" style="margin-top:6px;">
+            <input type="text" id="pf-custom-sym" placeholder="Add symbol (e.g. AAPL)" />
+            <button class="btn secondary sm" onclick="addCustomSymbol()">+ Add</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Portfolio Strategy</label>
+          <select id="pf-strategy">
+            <option value="xsec" selected>Cross-Sectional Momentum (Inv-Vol + Corr Filter)</option>
+            <option value="agent">Multi-Agent Universe Adapter</option>
+          </select>
+        </div>
+
+        <div class="row-2">
+          <div class="field"><label>Start</label><input type="date" id="pf-start" value="2024-01-01" /></div>
+          <div class="field"><label>End</label><input type="date" id="pf-end" value="2025-11-01" /></div>
+        </div>
+
+        <div class="row-2">
+          <div class="field"><label>Top-K Assets</label><input type="number" id="pf-topk" value="2" min="1" max="10" /></div>
+          <div class="field"><label>Lookback (bars)</label><input type="number" id="pf-lookback" value="90" min="15" max="365" /></div>
+        </div>
+        <div class="row-2">
+          <div class="field"><label>Rebalance Every (bars)</label><input type="number" id="pf-rebal" value="7" min="1" max="60" /></div>
+          <div class="field">
+            <label>Fill Timing</label>
+            <select id="pf-trade-at">
+              <option value="next_open" selected>Next Open</option>
+              <option value="close">Same-Bar Close</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Max Gross Exposure <span class="val" id="v-pf-gross">100%</span></label>
+          <input type="range" id="pf-gross" min="0.20" max="1.0" step="0.05" value="1.0" />
+        </div>
+        <div class="field">
+          <label>Max Pair Correlation <span class="val" id="v-pf-corr">0.85</span></label>
+          <input type="range" id="pf-corr" min="0.30" max="1.0" step="0.05" value="0.85" />
+        </div>
+        <label class="check"><input type="checkbox" id="pf-invvol" checked /> Inverse-volatility weighting</label>
+        <label class="check"><input type="checkbox" id="pf-sma200" /> Require price &gt; SMA200 trend filter</label>
+
+        <button class="btn primary" id="btn-run-pf" onclick="runPortfolio()">Run Portfolio Backtest</button>
+      </div>
+
+      <div>
+        <div class="kpi-grid" id="pf-kpis">
+          <div class="kpi"><div class="k-label">Portfolio Return</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Equal-Weight B&amp;H</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Sharpe / Sortino</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Max Drawdown</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Trades / Exposure</div><div class="k-val muted">--</div></div>
+        </div>
+
+        <div class="card">
+          <h3><span>Portfolio Equity vs Equal-Weight Universe</span><span class="mono muted" id="pf-meta">Ready</span></h3>
+          <div class="chart-legend">
+            <span><span class="legend-dot" style="background:#10b981"></span>Portfolio Strategy</span>
+            <span><span class="legend-dot" style="background:#64748b"></span>Equal-Weight Benchmark</span>
+          </div>
+          <div class="chart-wrap" id="pf-chart">
+            <div class="tooltip" id="pf-tooltip"></div>
+          </div>
+        </div>
+
+        <div class="row-2" style="margin-top:14px;">
+          <div class="card" style="margin:0;">
+            <h3>Symbol PnL Attribution ($)</h3>
+            <div id="pf-pnl-bars" class="muted">Run a portfolio backtest to inspect per-asset PnL.</div>
+          </div>
+          <div class="card" style="margin:0;">
+            <h3>Ending Portfolio Weights</h3>
+            <div id="pf-weights" class="muted">No positions yet.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- TAB 3: LIVE DECISION INSPECTOR & POLYMARKET PLAYGROUND             -->
+  <!-- ================================================================== -->
+  <section class="tab-pane" id="tab-analyze">
+    <div class="layout">
+      <div class="card">
+        <h3>Decision Context</h3>
+        <div class="field">
+          <label>Symbol</label>
+          <input type="text" id="an-symbol" value="BTC-USD" />
+        </div>
+        <div class="field">
+          <label>As-Of Date (optional, blank = latest)</label>
+          <input type="date" id="an-asof" value="" />
+        </div>
+        <div class="field">
+          <label>Polymarket Signal Mode</label>
+          <select id="an-pm-mode" onchange="togglePmSliders()">
+            <option value="simulated" selected>Simulated What-If Playground</option>
+            <option value="live">Live Polymarket API (Keyless)</option>
+            <option value="off">Off (OHLCV Only)</option>
+          </select>
+        </div>
+
+        <div id="pm-sim-box">
+          <hr class="divider" />
+          <h3>Polymarket What-If Sliders</h3>
+          <div class="field">
+            <label>Directional Score <span class="val" id="v-pm-dir">+0.45</span></label>
+            <input type="range" id="pm-dir" min="-1.0" max="1.0" step="0.05" value="0.45" />
+          </div>
+          <div class="field">
+            <label>24h Odds Shock <span class="val" id="v-pm-d24">+8%</span></label>
+            <input type="range" id="pm-d24" min="-0.30" max="0.30" step="0.02" value="0.08" />
+          </div>
+          <div class="field">
+            <label>Tail-Risk Prob (Recession/Depeg) <span class="val" id="v-pm-tail">15%</span></label>
+            <input type="range" id="pm-tail" min="0.0" max="0.85" step="0.05" value="0.15" />
+          </div>
+          <div class="field">
+            <label>Catalyst Uncertainty (Entropy) <span class="val" id="v-pm-unc">0.25</span></label>
+            <input type="range" id="pm-unc" min="0.0" max="1.0" step="0.05" value="0.25" />
+          </div>
+          <div class="field">
+            <label>Risk Gate Tail-Risk Cap <span class="val" id="v-an-tailcap">35%</span></label>
+            <input type="range" id="an-tailcap" min="0.0" max="0.70" step="0.05" value="0.35" />
+          </div>
+        </div>
+
+        <button class="btn primary" id="btn-run-an" onclick="runAnalyze()">Inspect Decision</button>
+      </div>
+
+      <div>
+        <div class="card">
+          <h3>
+            <span>Final Portfolio Decision</span>
+            <span class="mono muted" id="an-meta">Click "Inspect Decision"</span>
+          </h3>
+          <div class="kpi-grid" id="an-summary">
+            <div class="kpi"><div class="k-label">Action</div><div class="k-val muted">--</div></div>
+            <div class="kpi"><div class="k-label">Target Weight</div><div class="k-val muted">--</div></div>
+            <div class="kpi"><div class="k-label">Confidence</div><div class="k-val muted">--</div></div>
+            <div class="kpi"><div class="k-label">Stop / Take-Profit</div><div class="k-val muted">--</div></div>
+          </div>
+          <div id="an-thesis" class="rationale" style="font-size:13px; color:var(--text);"></div>
+        </div>
+
+        <div class="card">
+          <h3>Bull vs Bear Research Debate</h3>
+          <div style="display:flex; justify-content:space-between; font-size:12px;" class="mono">
+            <span class="neg">BEARISH (-1.0)</span>
+            <span id="an-debate-label" class="muted">net_score: --</span>
+            <span class="pos">BULLISH (+1.0)</span>
+          </div>
+          <div class="debate-meter"><div class="debate-marker" id="an-debate-marker" style="left:50%;"></div></div>
+          <div id="an-risk-box" style="margin-top:10px;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Analyst Panel</h3>
+          <div class="analyst-grid" id="an-analysts">
+            <div class="muted">Run an inspection to see each analyst's breakdown.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- TAB 4: PAPER TRADING PLAYGROUND & SAFETY GATES                     -->
+  <!-- ================================================================== -->
+  <section class="tab-pane" id="tab-paper">
+    <div class="layout">
+      <div>
+        <div class="card">
+          <h3>Paper Trading Playground</h3>
+          <p class="muted" style="margin-top:0; font-size:12.5px;">
+            Runs safely against an isolated local <strong>PaperBroker</strong>. Real-money live orders are permanently locked out from the UI.
+          </p>
+          <div class="field">
+            <label>Symbol</label>
+            <input type="text" id="pp-symbol" value="BTC-USD" />
+          </div>
+          <div class="field">
+            <label>Optional Manual Target Weight <span class="val" id="v-pp-manual">Auto (Agent)</span></label>
+            <input type="range" id="pp-manual" min="-0.05" max="0.30" step="0.05" value="-0.05" />
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn primary" id="btn-pp-step" onclick="runPaperStep()">Execute Paper Step</button>
+            <button class="btn danger sm" onclick="resetPaper()">Reset</button>
+          </div>
+          <div id="pp-last-result" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Live-Trading Safety Gates (Read-Only)</h3>
+          <div id="safety-gates-list" class="muted">Loading safety gates...</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="kpi-grid" id="pp-kpis">
+          <div class="kpi"><div class="k-label">Paper Equity</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Cash</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Peak Equity</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Drawdown</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Paper Orders</div><div class="k-val muted">--</div></div>
+        </div>
+
+        <div class="card">
+          <h3>Open Paper Positions</h3>
+          <table>
+            <thead><tr><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Entry</th><th class="num">Last Price</th><th class="num">Market Value</th></tr></thead>
+            <tbody id="pp-pos-body"><tr><td colspan="5" class="muted">Flat (100% cash).</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3>
+            <span>Execution Audit Journal (JSONL)</span>
+            <button class="btn secondary sm" onclick="refreshAudit()">Refresh</button>
+          </h3>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Timestamp</th><th>Symbol</th><th>Outcome</th><th>Action</th><th class="num">Target W</th><th>Detail</th></tr></thead>
+              <tbody id="pp-audit-body"><tr><td colspan="6" class="muted">No audit events yet.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- TAB 5: FAST MICROSTRUCTURE & MARKET MAKING                         -->
+  <!-- ================================================================== -->
+  <section class="tab-pane" id="tab-fast">
+    <div class="layout">
+      <div class="card">
+        <h3>Fast Plane · L2 Market Maker</h3>
+        <div class="row-2">
+          <div class="field"><label>Symbol</label><input type="text" id="fm-symbol" value="BTC-USD" /></div>
+          <div class="field"><label>L2 Ticks</label><input type="number" id="fm-steps" value="600" min="100" max="2000" /></div>
+        </div>
+        <div class="field">
+          <label>Wire Latency <span class="val" id="v-fm-lat">25 ms</span></label>
+          <input type="range" id="fm-lat" min="0" max="400" step="5" value="25" />
+        </div>
+        <div class="field">
+          <label>Base Half-Spread <span class="val" id="v-fm-spread">4.0 bps</span></label>
+          <input type="range" id="fm-spread" min="1.0" max="20.0" step="0.5" value="4.0" />
+        </div>
+        <div class="field">
+          <label>Maker Fee (- = Rebate) <span class="val" id="v-fm-fee">-0.5 bps</span></label>
+          <input type="range" id="fm-fee" min="-2.0" max="5.0" step="0.25" value="-0.5" />
+        </div>
+        <div class="field">
+          <label>Inventory Risk Aversion (γ) <span class="val" id="v-fm-gamma">0.50</span></label>
+          <input type="range" id="fm-gamma" min="0.0" max="2.5" step="0.1" value="0.50" />
+        </div>
+        <div class="field">
+          <label>OFI Alpha Weight <span class="val" id="v-fm-ofi">3.0 bps</span></label>
+          <input type="range" id="fm-ofi" min="0.0" max="10.0" step="0.5" value="3.0" />
+        </div>
+        <div class="field">
+          <label>Informed Jump Toxicity <span class="val" id="v-fm-jump">1.5%</span></label>
+          <input type="range" id="fm-jump" min="0.0" max="0.06" step="0.005" value="0.015" />
+        </div>
+
+        <hr class="divider" />
+        <h3>Slow-Plane Envelope (Polymarket / Regime)</h3>
+        <div class="field">
+          <label>Catalyst Spread Multiplier <span class="val" id="v-fm-mult">1.0x</span></label>
+          <input type="range" id="fm-mult" min="0.5" max="3.0" step="0.25" value="1.0" />
+        </div>
+        <div class="field">
+          <label>Slow Alpha Bias <span class="val" id="v-fm-bias">+0.0 bps</span></label>
+          <input type="range" id="fm-bias" min="-6.0" max="6.0" step="0.5" value="0.0" />
+        </div>
+        <label class="check"><input type="checkbox" id="fm-halt" /> Slow-Plane Tail-Risk Halt (Unwind Only)</label>
+
+        <button class="btn primary" id="btn-run-fm" onclick="runFastSim()">Run L2 Replay</button>
+      </div>
+
+      <div>
+        <div class="kpi-grid" id="fm-kpis">
+          <div class="kpi"><div class="k-label">Total PnL</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Spread Capture</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Markout +1s / +10s</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Markout +60s</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Fees / Rebates</div><div class="k-val muted">--</div></div>
+          <div class="kpi"><div class="k-label">Fills / Max Inv</div><div class="k-val muted">--</div></div>
+        </div>
+
+        <div class="card">
+          <h3><span>Fast-Plane Equity Curve</span><span class="mono muted" id="fm-meta">Avellaneda–Stoikov L2 Latency Simulator</span></h3>
+          <div class="chart-wrap" id="fm-eq-chart">
+            <div class="tooltip" id="fm-eq-tooltip"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Net Inventory ($) Trajectory</h3>
+          <div class="chart-wrap" id="fm-inv-chart" style="min-height:200px;">
+            <div class="tooltip" id="fm-inv-tooltip"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Recent Passive Maker Fills</h3>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Time</th><th>Side</th><th class="num">Fill Price</th><th class="num">Notional</th><th class="num">Spread Cap</th><th class="num">Fee/Rebate</th><th class="num">Inv After</th></tr></thead>
+              <tbody id="fm-fills-body"><tr><td colspan="7" class="muted">Click "Run L2 Replay" to inspect maker fills &amp; adverse-selection markouts.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastBtDecisions = [];
+
+// ---- Tab switching ----
+document.querySelectorAll('nav.tabs button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
+    btn.classList.add('active');
+    $('tab-' + btn.dataset.tab).classList.add('active');
+    if (btn.dataset.tab === 'paper') refreshAudit();
+  });
+});
+
+// ---- Symbol chips for Portfolio tab ----
+function bindChip(el) {
+  el.addEventListener('click', () => el.classList.toggle('on'));
+}
+document.querySelectorAll('#pf-chips .chip').forEach(bindChip);
+
+function addCustomSymbol() {
+  const raw = $('pf-custom-sym').value.trim().toUpperCase();
+  if (!raw) return;
+  const existing = [...document.querySelectorAll('#pf-chips .chip')].find((c) => c.dataset.sym === raw);
+  if (existing) { existing.classList.add('on'); $('pf-custom-sym').value = ''; return; }
+  const span = document.createElement('span');
+  span.className = 'chip on';
+  span.dataset.sym = raw;
+  span.textContent = raw;
+  bindChip(span);
+  $('pf-chips').appendChild(span);
+  $('pf-custom-sym').value = '';
+}
+
+// ---- Slider readouts ----
+const sliderBindings = [
+  ['r-maxw', 'v-maxw', (v) => `${Math.round(v * 100)}%`],
+  ['r-minc', 'v-minc', (v) => Number(v).toFixed(2)],
+  ['r-sl', 'v-sl', (v) => `${Math.round(v * 100)}%`],
+  ['r-atr', 'v-atr', (v) => `${Number(v).toFixed(1)}x`],
+  ['r-tp', 'v-tp', (v) => `${Math.round(v * 100)}%`],
+  ['r-tail', 'v-tail', (v) => `${Math.round(v * 100)}%`],
+  ['pf-gross', 'v-pf-gross', (v) => `${Math.round(v * 100)}%`],
+  ['pf-corr', 'v-pf-corr', (v) => Number(v).toFixed(2)],
+  ['pm-dir', 'v-pm-dir', (v) => (v >= 0 ? '+' : '') + Number(v).toFixed(2)],
+  ['pm-d24', 'v-pm-d24', (v) => (v >= 0 ? '+' : '') + `${Math.round(v * 100)}%`],
+  ['pm-tail', 'v-pm-tail', (v) => `${Math.round(v * 100)}%`],
+  ['pm-unc', 'v-pm-unc', (v) => Number(v).toFixed(2)],
+  ['an-tailcap', 'v-an-tailcap', (v) => `${Math.round(v * 100)}%`],
+  ['pp-manual', 'v-pp-manual', (v) => v < 0 ? 'Auto (Agent)' : `${Math.round(v * 100)}%`],
+  ['fm-lat', 'v-fm-lat', (v) => `${Math.round(v)} ms`],
+  ['fm-spread', 'v-fm-spread', (v) => `${Number(v).toFixed(1)} bps`],
+  ['fm-fee', 'v-fm-fee', (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)} bps`],
+  ['fm-gamma', 'v-fm-gamma', (v) => Number(v).toFixed(2)],
+  ['fm-ofi', 'v-fm-ofi', (v) => `${Number(v).toFixed(1)} bps`],
+  ['fm-jump', 'v-fm-jump', (v) => `${(v * 100).toFixed(1)}%`],
+  ['fm-mult', 'v-fm-mult', (v) => `${Number(v).toFixed(2)}x`],
+  ['fm-bias', 'v-fm-bias', (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)} bps`],
+];
+sliderBindings.forEach(([inp, out, fmt]) => {
+  const el = $(inp);
+  const update = () => { $(out).textContent = fmt(parseFloat(el.value)); };
+  el.addEventListener('input', update);
+  update();
+});
+
+function togglePmSliders() {
+  $('pm-sim-box').style.display = $('an-pm-mode').value === 'simulated' ? 'block' : 'none';
+}
+
+function applyPreset(start, end, sym) {
+  $('bt-start').value = start;
+  $('bt-end').value = end;
+  $('bt-symbol').value = sym;
+  runBacktest();
+}
+
+function showError(msg) {
+  const b = $('global-error');
+  if (!msg) { b.style.display = 'none'; b.textContent = ''; return; }
+  b.textContent = msg;
+  b.style.display = 'block';
+}
+
+async function api(method, url, body) {
+  showError('');
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+const fmtPct = (v) => v == null ? '--' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
+const fmtNum = (v, d = 2) => v == null ? '--' : Number(v).toFixed(d);
+const fmtUsd = (v) => v == null ? '--' : `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const clsSign = (v) => v == null ? 'neu' : (v > 0 ? 'pos' : (v < 0 ? 'neg' : 'neu'));
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+// ---- Interactive SVG dual-curve chart ----
+function renderChart(containerId, tooltipId, stratCurve, benchCurve, stratColor) {
+  const wrap = $(containerId);
+  const tip = $(tooltipId);
+  if (!stratCurve || stratCurve.length < 2) {
+    wrap.innerHTML = `<div class="muted" style="padding:30px;text-align:center;">Not enough points to plot.</div><div class="tooltip" id="${tooltipId}"></div>`;
+    return;
+  }
+  const W = 820, H = 260, padL = 62, padR = 16, padT = 14, padB = 28;
+  const allVals = [...stratCurve.map((p) => p[1]), ...(benchCurve || []).map((p) => p[1])];
+  let minV = Math.min(...allVals), maxV = Math.max(...allVals);
+  if (maxV - minV < 1e-6) { minV *= 0.99; maxV *= 1.01; }
+  const xOf = (i, n) => padL + (i / Math.max(1, n - 1)) * (W - padL - padR);
+  const yOf = (v) => padT + (1 - (v - minV) / (maxV - minV)) * (H - padT - padB);
+
+  const toPoly = (arr) => arr.map((p, i) => `${xOf(i, arr.length).toFixed(1)},${yOf(p[1]).toFixed(1)}`).join(' ');
+  const stratPts = toPoly(stratCurve);
+  const benchPts = benchCurve && benchCurve.length === stratCurve.length ? toPoly(benchCurve) : '';
+
+  let grid = '';
+  for (let g = 0; g <= 4; g++) {
+    const val = minV + (g / 4) * (maxV - minV);
+    const y = yOf(val);
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#1e293b" stroke-dasharray="3,4" />`;
+    grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">$${Math.round(val).toLocaleString()}</text>`;
+  }
+  const firstD = stratCurve[0][0].slice(0, 10);
+  const midD = stratCurve[Math.floor(stratCurve.length / 2)][0].slice(0, 10);
+  const lastD = stratCurve[stratCurve.length - 1][0].slice(0, 10);
+
+  wrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      ${grid}
+      ${benchPts ? `<polyline fill="none" stroke="#64748b" stroke-width="1.8" stroke-dasharray="4,3" points="${benchPts}" />` : ''}
+      <polyline fill="none" stroke="${stratColor}" stroke-width="2.4" points="${stratPts}" />
+      <line id="${containerId}-xline" x1="0" y1="${padT}" x2="0" y2="${H - padB}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2" style="display:none" />
+      <text x="${padL}" y="${H - 6}" fill="#64748b" font-size="11" font-family="monospace">${firstD}</text>
+      <text x="${W / 2}" y="${H - 6}" text-anchor="middle" fill="#64748b" font-size="11" font-family="monospace">${midD}</text>
+      <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">${lastD}</text>
+    </svg>
+    <div class="tooltip" id="${tooltipId}"></div>
+  `;
+
+  const svg = wrap.querySelector('svg');
+  const xline = $(`${containerId}-xline`);
+  const tipEl = $(tooltipId);
+  svg.addEventListener('mousemove', (e) => {
+    const rect = svg.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width * W;
+    const frac = Math.max(0, Math.min(1, (relX - padL) / (W - padL - padR)));
+    const idx = Math.round(frac * (stratCurve.length - 1));
+    const sx = xOf(idx, stratCurve.length);
+    xline.setAttribute('x1', sx);
+    xline.setAttribute('x2', sx);
+    xline.style.display = 'block';
+    const sv = stratCurve[idx][1];
+    const bv = benchCurve && benchCurve[idx] ? benchCurve[idx][1] : null;
+    tipEl.innerHTML = `<div><strong>${stratCurve[idx][0].slice(0, 10)}</strong></div>
+      <div style="color:${stratColor}">Strategy: ${fmtUsd(sv)}</div>
+      ${bv != null ? `<div style="color:#94a3b8">Benchmark: ${fmtUsd(bv)}</div>` : ''}`;
+    tipEl.style.display = 'block';
+    tipEl.style.left = `${Math.min(rect.width - 175, Math.max(12, e.clientX - rect.left + 14))}px`;
+    tipEl.style.top = `14px`;
+  });
+  svg.addEventListener('mouseleave', () => {
+    xline.style.display = 'none';
+    tipEl.style.display = 'none';
+  });
+}
+
+// ---- Tab 1: Backtest ----
+function showBtSub(which) {
+  $('bt-sub-trades').style.display = which === 'trades' ? 'block' : 'none';
+  $('bt-sub-decisions').style.display = which === 'decisions' ? 'block' : 'none';
+}
+
+async function runBacktest() {
+  const btn = $('btn-run-bt');
+  btn.disabled = true; btn.textContent = 'Running...';
+  try {
+    const data = await api('POST', '/api/backtest', {
+      symbol: $('bt-symbol').value,
+      start: $('bt-start').value,
+      end: $('bt-end').value,
+      timeframe: $('bt-tf').value,
+      offline: $('global-offline').checked,
+      polymarket: $('bt-pm').checked,
+      backtest: {
+        trade_at: $('bt-trade-at').value,
+        fee_bps: parseFloat($('bt-fee').value),
+        slippage_bps: parseFloat($('bt-slip').value),
+        intrabar_stops: $('bt-intrabar').checked,
+        exclude_warmup_from_metrics: $('bt-exwarmup').checked,
+      },
+      risk: {
+        max_position_weight: parseFloat($('r-maxw').value),
+        min_confidence: parseFloat($('r-minc').value),
+        stop_loss_pct: parseFloat($('r-sl').value),
+        atr_stop_mult: parseFloat($('r-atr').value),
+        take_profit_pct: parseFloat($('r-tp').value),
+        max_tail_risk_prob: parseFloat($('r-tail').value),
+      },
+    });
+    const m = data.metrics, st = data.stats;
+    $('bt-meta').textContent = `${data.symbol} · ${data.bars_count} bars via ${data.provider} · ${data.trade_at} · ${data.mode}`;
+    $('bt-kpis').innerHTML = `
+      <div class="kpi"><div class="k-label">Total Return</div><div class="k-val ${clsSign(m.total_return)}">${fmtPct(m.total_return)}</div><div class="k-sub">B&amp;H ${fmtPct(m.benchmark_total_return)}</div></div>
+      <div class="kpi"><div class="k-label">Excess vs B&amp;H</div><div class="k-val ${clsSign(m.excess_return)}">${fmtPct(m.excess_return)}</div><div class="k-sub">CAGR ${fmtPct(m.cagr)}</div></div>
+      <div class="kpi"><div class="k-label">Sharpe / DSR</div><div class="k-val ${clsSign(m.sharpe)}">${fmtNum(m.sharpe)}</div><div class="k-sub">DSR ${(st.dsr * 100).toFixed(0)}% · B&amp;H ${fmtNum(m.benchmark_sharpe)}</div></div>
+      <div class="kpi"><div class="k-label">Max Drawdown</div><div class="k-val neg">${(m.max_drawdown * 100).toFixed(1)}%</div><div class="k-sub">B&amp;H ${(m.benchmark_max_drawdown * 100).toFixed(1)}%</div></div>
+      <div class="kpi"><div class="k-label">Beta / Alpha</div><div class="k-val neu">${fmtNum(st.beta)}</div><div class="k-sub">α ${fmtPct(st.alpha_annual)} · R² ${fmtNum(st.r_squared)}</div></div>
+      <div class="kpi"><div class="k-label">Trades / Vetoes</div><div class="k-val neu">${Math.round(m.num_trades)}</div><div class="k-sub">Exp ${(m.exposure * 100).toFixed(0)}% · ${Math.round(m.risk_vetoes)} vetoes</div></div>
+    `;
+    renderChart('bt-chart', 'bt-tooltip', data.equity_curve, data.benchmark_curve, '#3b82f6');
+
+    const tb = $('bt-trades-body');
+    if (!data.trades.length) {
+      tb.innerHTML = '<tr><td colspan="7" class="muted">No fills executed in this window.</td></tr>';
+    } else {
+      tb.innerHTML = data.trades.slice().reverse().map((t) => `
+        <tr>
+          <td class="mono">${esc(t.asof.slice(0, 10))}</td>
+          <td><span class="tag ${esc(t.side)}">${esc(t.side)}</span></td>
+          <td class="num">${fmtUsd(t.price)}</td>
+          <td class="num">${fmtUsd(t.notional)}</td>
+          <td class="num">${fmtUsd(t.fee)}</td>
+          <td class="num">${(t.target_weight * 100).toFixed(1)}%</td>
+          <td class="muted">${esc(t.reason)}</td>
+        </tr>`).join('');
+    }
+
+    lastBtDecisions = data.decisions.slice().reverse();
+    $('bt-decisions-body').innerHTML = lastBtDecisions.map((d, idx) => `
+      <tr class="clickable" onclick="inspectBtDecision(${idx})">
+        <td class="mono">${esc(d.asof.slice(0, 10))}</td>
+        <td><span class="tag ${esc(d.action)}">${esc(d.action)}</span></td>
+        <td class="num">${(d.target_weight * 100).toFixed(1)}%</td>
+        <td class="num">${d.debate ? (d.debate.net_score >= 0 ? '+' : '') + d.debate.net_score.toFixed(2) : '--'}</td>
+        <td><span class="tag ${d.risk && d.risk.approved ? 'approved' : 'vetoed'}">${d.risk && d.risk.approved ? 'OK' : 'VETO'}</span></td>
+        <td class="muted">${esc((d.thesis || '').slice(0, 75))}</td>
+      </tr>`).join('');
+    if (lastBtDecisions.length) inspectBtDecision(0);
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run Backtest';
+  }
+}
+
+function inspectBtDecision(idx) {
+  const d = lastBtDecisions[idx];
+  if (!d) return;
+  const analysts = (d.analysis || []).map((a) => `
+    <div class="analyst-card">
+      <div class="analyst-head">
+        <strong>${esc(a.agent)}</strong>
+        <span class="tag ${esc(a.label)}">${esc(a.label)} ${(a.confidence * 100).toFixed(0)}%</span>
+      </div>
+      <div class="rationale">${esc(a.rationale)}</div>
+    </div>`).join('');
+  const vetoes = d.risk && d.risk.vetoes.length ? `<div class="neg mono">Vetoes: ${esc(d.risk.vetoes.join('; '))}</div>` : '';
+  const adjs = d.risk && d.risk.adjustments.length ? `<div style="color:var(--amber)" class="mono">Adjustments: ${esc(d.risk.adjustments.join('; '))}</div>` : '';
+  $('bt-decision-detail').innerHTML = `
+    <div class="card" style="background:var(--panel-2); margin:0;">
+      <h3>Decision Breakdown · ${esc(d.asof.slice(0, 10))}</h3>
+      ${vetoes}${adjs}
+      <div class="analyst-grid" style="margin-top:8px;">${analysts}</div>
+    </div>`;
+}
+
+// ---- Tab 2: Multi-Asset Portfolio ----
+async function runPortfolio() {
+  const btn = $('btn-run-pf');
+  const syms = [...document.querySelectorAll('#pf-chips .chip.on')].map((c) => c.dataset.sym);
+  btn.disabled = true; btn.textContent = 'Running Portfolio...';
+  try {
+    const data = await api('POST', '/api/portfolio', {
+      symbols: syms,
+      strategy: $('pf-strategy').value,
+      start: $('pf-start').value,
+      end: $('pf-end').value,
+      offline: $('global-offline').checked,
+      top_k: parseInt($('pf-topk').value, 10),
+      lookback_bars: parseInt($('pf-lookback').value, 10),
+      rebalance_every: parseInt($('pf-rebal').value, 10),
+      max_gross_exposure: parseFloat($('pf-gross').value),
+      max_pair_corr: parseFloat($('pf-corr').value),
+      inverse_vol_weighting: $('pf-invvol').checked,
+      trend_filter_sma200: $('pf-sma200').checked,
+      backtest: { trade_at: $('pf-trade-at').value, exclude_warmup_from_metrics: true },
+    });
+    const m = data.metrics;
+    $('pf-meta').textContent = `${data.strategy} · ${data.symbols.length} symbols`;
+    $('pf-kpis').innerHTML = `
+      <div class="kpi"><div class="k-label">Portfolio Return</div><div class="k-val ${clsSign(m.total_return)}">${fmtPct(m.total_return)}</div><div class="k-sub">CAGR ${fmtPct(m.cagr)}</div></div>
+      <div class="kpi"><div class="k-label">Equal-Weight B&amp;H</div><div class="k-val ${clsSign(m.benchmark_total_return)}">${fmtPct(m.benchmark_total_return)}</div><div class="k-sub">Excess ${fmtPct(m.excess_return)}</div></div>
+      <div class="kpi"><div class="k-label">Sharpe / Sortino</div><div class="k-val ${clsSign(m.sharpe)}">${fmtNum(m.sharpe)}</div><div class="k-sub">Sortino ${fmtNum(m.sortino)}</div></div>
+      <div class="kpi"><div class="k-label">Max Drawdown</div><div class="k-val neg">${(m.max_drawdown * 100).toFixed(1)}%</div><div class="k-sub">B&amp;H ${(m.benchmark_max_drawdown * 100).toFixed(1)}%</div></div>
+      <div class="kpi"><div class="k-label">Trades / Exposure</div><div class="k-val neu">${Math.round(m.num_trades)}</div><div class="k-sub">Exposure ${(m.exposure * 100).toFixed(0)}%</div></div>
+    `;
+    renderChart('pf-chart', 'pf-tooltip', data.equity_curve, data.benchmark_curve, '#10b981');
+
+    const entries = Object.entries(data.symbol_pnl || {}).sort((a, b) => b[1] - a[1]);
+    const maxAbs = Math.max(1, ...entries.map((e) => Math.abs(e[1])));
+    $('pf-pnl-bars').innerHTML = entries.map(([sym, pnl]) => {
+      const pct = Math.min(100, Math.abs(pnl) / maxAbs * 100);
+      const col = pnl >= 0 ? 'var(--green)' : 'var(--red)';
+      return `<div class="pnl-bar-row">
+        <span>${esc(sym)}</span>
+        <div class="pnl-track"><div style="width:${pct.toFixed(1)}%;height:100%;background:${col};"></div></div>
+        <span class="${pnl >= 0 ? 'pos' : 'neg'}" style="text-align:right;">${pnl >= 0 ? '+' : ''}${fmtUsd(pnl)}</span>
+      </div>`;
+    }).join('');
+
+    const wEntries = Object.entries(data.latest_weights || {}).sort((a, b) => b[1] - a[1]);
+    $('pf-weights').innerHTML = !wEntries.length
+      ? '<span class="muted">100% Cash (flat)</span>'
+      : wEntries.map(([sym, w]) => `
+        <div class="pnl-bar-row">
+          <span>${esc(sym)}</span>
+          <div class="pnl-track"><div style="width:${(w * 100).toFixed(1)}%;height:100%;background:var(--accent);"></div></div>
+          <span style="text-align:right;">${(w * 100).toFixed(1)}%</span>
+        </div>`).join('');
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run Portfolio Backtest';
+  }
+}
+
+// ---- Tab 3: Decision & Polymarket Inspector ----
+async function runAnalyze() {
+  const btn = $('btn-run-an');
+  btn.disabled = true; btn.textContent = 'Analyzing...';
+  try {
+    const mode = $('an-pm-mode').value;
+    const data = await api('POST', '/api/analyze', {
+      symbol: $('an-symbol').value,
+      asof: $('an-asof').value || null,
+      offline: $('global-offline').checked,
+      polymarket_mode: mode,
+      risk: {
+        max_tail_risk_prob: mode === 'simulated' ? parseFloat($('an-tailcap').value) : 0.0,
+      },
+      simulated_polymarket: {
+        directional_score: parseFloat($('pm-dir').value),
+        delta_24h: parseFloat($('pm-d24').value),
+        tail_risk: parseFloat($('pm-tail').value),
+        catalyst_uncertainty: parseFloat($('pm-unc').value),
+      },
+    });
+    const d = data.decision;
+    $('an-meta').textContent = `${data.symbol} @ ${fmtUsd(data.last_close)} (${data.provider}) · ${data.asof.slice(0, 10)}`;
+    const sl = d.risk && d.risk.stop_loss ? fmtUsd(d.risk.stop_loss) : '--';
+    const tp = d.risk && d.risk.take_profit ? fmtUsd(d.risk.take_profit) : '--';
+    $('an-summary').innerHTML = `
+      <div class="kpi"><div class="k-label">Action</div><div class="k-val"><span class="tag ${esc(d.action)}" style="font-size:15px;">${esc(d.action)}</span></div></div>
+      <div class="kpi"><div class="k-label">Final Target Weight</div><div class="k-val neu">${(d.target_weight * 100).toFixed(1)}%</div><div class="k-sub">Proposed ${d.proposal ? (d.proposal.target_weight * 100).toFixed(1) + '%' : '--'}</div></div>
+      <div class="kpi"><div class="k-label">Confidence</div><div class="k-val neu">${(d.confidence * 100).toFixed(0)}%</div><div class="k-sub">Mode: ${esc(d.mode)}</div></div>
+      <div class="kpi"><div class="k-label">Stop / Take-Profit</div><div class="k-val" style="font-size:14px;">${sl} / ${tp}</div><div class="k-sub">Risk: ${d.risk && d.risk.approved ? 'APPROVED' : 'VETOED'}</div></div>
+    `;
+    $('an-thesis').textContent = d.thesis || '';
+
+    const net = d.debate ? d.debate.net_score : 0;
+    const pctPos = Math.max(2, Math.min(98, (net + 1) / 2 * 100));
+    $('an-debate-marker').style.left = `${pctPos}%`;
+    $('an-debate-label').textContent = `consensus: ${d.debate ? d.debate.consensus : '--'} · net_score: ${(net >= 0 ? '+' : '') + net.toFixed(3)}`;
+
+    const riskItems = [];
+    if (d.risk) {
+      d.risk.vetoes.forEach((v) => riskItems.push(`<div class="pill" style="background:var(--red-soft);color:#fca5a5;border-color:rgba(239,68,68,.4);margin:3px;">VETO: ${esc(v)}</div>`));
+      d.risk.adjustments.forEach((a) => riskItems.push(`<div class="pill warn" style="margin:3px;">ADJUST: ${esc(a)}</div>`));
+      if (!riskItems.length) riskItems.push(`<div class="pill safe">All deterministic risk gates passed</div>`);
+    }
+    $('an-risk-box').innerHTML = riskItems.join('');
+
+    $('an-analysts').innerHTML = (d.analysis || []).map((a) => {
+      const color = a.label === 'bullish' ? 'var(--green)' : (a.label === 'bearish' ? 'var(--red)' : '#64748b');
+      return `<div class="analyst-card">
+        <div class="analyst-head">
+          <strong>${esc(a.agent)}</strong>
+          <span class="tag ${esc(a.label)}">${esc(a.label)}</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:${(a.confidence * 100).toFixed(0)}%;background:${color};"></div></div>
+        <div class="mono muted" style="font-size:11.5px;">confidence ${(a.confidence * 100).toFixed(0)}% · ${esc(a.source)}</div>
+        <div class="rationale">${esc(a.rationale)}</div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Inspect Decision';
+  }
+}
+
+// ---- Tab 4: Paper Trading & Safety ----
+function renderPaperAccount(acct) {
+  if (!acct) return;
+  $('pp-kpis').innerHTML = `
+    <div class="kpi"><div class="k-label">Paper Equity</div><div class="k-val neu">${fmtUsd(acct.equity)}</div></div>
+    <div class="kpi"><div class="k-label">Cash</div><div class="k-val neu">${fmtUsd(acct.cash)}</div></div>
+    <div class="kpi"><div class="k-label">Peak Equity</div><div class="k-val pos">${fmtUsd(acct.peak_equity)}</div></div>
+    <div class="kpi"><div class="k-label">Drawdown</div><div class="k-val ${acct.drawdown > 0.05 ? 'neg' : 'neu'}">${(acct.drawdown * 100).toFixed(2)}%</div></div>
+    <div class="kpi"><div class="k-label">Paper Orders</div><div class="k-val neu">${acct.orders_count}</div></div>
+  `;
+  const pb = $('pp-pos-body');
+  if (!acct.positions || !acct.positions.length) {
+    pb.innerHTML = '<tr><td colspan="5" class="muted">Flat (100% cash).</td></tr>';
+  } else {
+    pb.innerHTML = acct.positions.map((p) => `
+      <tr>
+        <td class="mono"><strong>${esc(p.symbol)}</strong></td>
+        <td class="num">${p.qty}</td>
+        <td class="num">${fmtUsd(p.avg_price)}</td>
+        <td class="num">${fmtUsd(p.last_price)}</td>
+        <td class="num">${fmtUsd(p.market_value)}</td>
+      </tr>`).join('');
+  }
+}
+
+async function runPaperStep() {
+  const btn = $('btn-pp-step');
+  btn.disabled = true; btn.textContent = 'Executing...';
+  try {
+    const manualVal = parseFloat($('pp-manual').value);
+    const body = {
+      symbol: $('pp-symbol').value,
+      offline: $('global-offline').checked,
+    };
+    if (manualVal >= 0) body.manual_target_weight = manualVal;
+    const data = await api('POST', '/api/paper/step', body);
+    renderPaperAccount(data.paper_account);
+    const r = data.order_result;
+    $('pp-last-result').innerHTML = r
+      ? `<div class="pill ${r.status === 'filled' ? 'safe' : 'warn'}" style="display:block;border-radius:8px;padding:8px 10px;">
+          <strong>${esc(r.status.toUpperCase())}</strong> · ${esc(r.side)} ${r.qty} ${esc(data.symbol)} @ ${fmtUsd(r.avg_fill_price || data.price)}<br/>
+          <span style="font-weight:400;">${esc(r.message)}</span>
+         </div>`
+      : `<div class="pill">No-op (${esc(data.decision.action)} · target ${(data.decision.target_weight * 100).toFixed(1)}%)</div>`;
+    await refreshAudit();
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Execute Paper Step';
+  }
+}
+
+async function resetPaper() {
+  try {
+    const data = await api('POST', '/api/paper/reset', {});
+    renderPaperAccount(data.paper_account);
+    $('pp-last-result').innerHTML = '<div class="pill info">Paper account reset to initial cash.</div>';
+  } catch (e) { showError(e.message); }
+}
+
+async function refreshAudit() {
+  try {
+    const data = await api('GET', '/api/audit');
+    const tb = $('pp-audit-body');
+    const evs = (data.events || []).slice().reverse();
+    if (!evs.length) {
+      tb.innerHTML = '<tr><td colspan="6" class="muted">No audit events recorded yet.</td></tr>';
+      return;
+    }
+    tb.innerHTML = evs.map((e) => {
+      const dec = e.decision || {};
+      const res = e.result || {};
+      return `<tr>
+        <td class="mono">${esc((e.ts || '').slice(0, 19).replace('T', ' '))}</td>
+        <td class="mono">${esc(dec.symbol || '')}</td>
+        <td><span class="tag ${esc(e.outcome || 'noop')}">${esc(e.outcome || '')}</span></td>
+        <td><span class="tag ${esc(dec.action || 'hold')}">${esc(dec.action || '')}</span></td>
+        <td class="num">${dec.target_weight != null ? (dec.target_weight * 100).toFixed(1) + '%' : '--'}</td>
+        <td class="muted">${esc((res.message || dec.thesis || '').slice(0, 70))}</td>
+      </tr>`;
+    }).join('');
+  } catch (e) { showError(e.message); }
+}
+
+// ---- Tab 5: Fast Microstructure & Market Making ----
+async function runFastSim() {
+  const btn = $('btn-run-fm');
+  btn.disabled = true; btn.textContent = 'Simulating L2...';
+  try {
+    const data = await api('POST', '/api/fast-sim', {
+      symbol: $('fm-symbol').value,
+      steps: parseInt($('fm-steps').value, 10),
+      latency_ms: parseFloat($('fm-lat').value),
+      base_half_spread_bps: parseFloat($('fm-spread').value),
+      maker_fee_bps: parseFloat($('fm-fee').value),
+      risk_aversion_gamma: parseFloat($('fm-gamma').value),
+      ofi_alpha_bps: parseFloat($('fm-ofi').value),
+      informed_jump_prob: parseFloat($('fm-jump').value),
+      spread_multiplier: parseFloat($('fm-mult').value),
+      alpha_bias_bps: parseFloat($('fm-bias').value),
+      halt_new_risk: $('fm-halt').checked,
+    });
+    const s = data.summary;
+    $('fm-meta').textContent = `${s.symbol} · ${s.num_fills} fills · ${s.quote_updates} quote updates · vol ${fmtUsd(s.volume_traded)}`;
+    $('fm-kpis').innerHTML = `
+      <div class="kpi"><div class="k-label">Total PnL</div><div class="k-val ${clsSign(s.total_pnl)}">${s.total_pnl >= 0 ? '+' : ''}${fmtUsd(s.total_pnl)}</div><div class="k-sub">Eq ${fmtUsd(s.ending_equity)}</div></div>
+      <div class="kpi"><div class="k-label">Spread Capture</div><div class="k-val ${clsSign(s.avg_spread_capture_bps)}">${s.avg_spread_capture_bps >= 0 ? '+' : ''}${fmtNum(s.avg_spread_capture_bps)} bps</div><div class="k-sub">MaxDD ${(s.max_drawdown * 100).toFixed(2)}%</div></div>
+      <div class="kpi"><div class="k-label">Markout +1s / +10s</div><div class="k-val ${clsSign(s.markout_1s_bps)}" style="font-size:16px;">${fmtNum(s.markout_1s_bps)} / ${fmtNum(s.markout_10s_bps)}</div><div class="k-sub">bps (adverse selection)</div></div>
+      <div class="kpi"><div class="k-label">Markout +60s</div><div class="k-val ${clsSign(s.markout_60s_bps)}">${s.markout_60s_bps >= 0 ? '+' : ''}${fmtNum(s.markout_60s_bps)} bps</div><div class="k-sub">Sharpe-like ${fmtNum(s.sharpe_like)}</div></div>
+      <div class="kpi"><div class="k-label">Fees / Rebates</div><div class="k-val ${clsSign(-s.total_fees)}">${s.total_fees <= 0 ? '+' + fmtUsd(-s.total_fees) + ' rebate' : fmtUsd(s.total_fees)}</div><div class="k-sub">Vol ${fmtUsd(s.volume_traded)}</div></div>
+      <div class="kpi"><div class="k-label">Fills / Max Inv</div><div class="k-val neu">${s.num_fills}</div><div class="k-sub">Max $${Math.round(s.max_inventory_notional).toLocaleString()}</div></div>
+    `;
+    renderChart('fm-eq-chart', 'fm-eq-tooltip', data.equity_curve, null, '#a855f7');
+    renderChart('fm-inv-chart', 'fm-inv-tooltip', data.inventory_curve, null, '#f59e0b');
+    const fb = $('fm-fills-body');
+    if (!data.fills.length) {
+      fb.innerHTML = '<tr><td colspan="7" class="muted">No passive fills occurred under these parameters.</td></tr>';
+    } else {
+      fb.innerHTML = data.fills.slice().reverse().map((f) => `
+        <tr>
+          <td class="mono">${esc(f.ts.slice(11, 19))}</td>
+          <td><span class="tag ${esc(f.side)}">${esc(f.side)}</span></td>
+          <td class="num">${fmtUsd(f.price)}</td>
+          <td class="num">${fmtUsd(f.notional)}</td>
+          <td class="num ${clsSign(f.spread_capture_bps)}">${f.spread_capture_bps >= 0 ? '+' : ''}${fmtNum(f.spread_capture_bps)} bps</td>
+          <td class="num ${clsSign(-f.fee)}">${fmtUsd(f.fee)}</td>
+          <td class="num">${fmtNum(f.inventory_after, 4)}</td>
+        </tr>`).join('');
+    }
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run L2 Replay';
+  }
+}
+
+// ---- Boot ----
+async function init() {
+  try {
+    const h = await api('GET', '/api/health');
+    $('hdr-version').textContent = `v${h.version}`;
+    $('global-offline').checked = !!h.default_offline;
+    $('hdr-llm').textContent = h.llm.resolved_enabled ? `LLM: ${h.llm.model}` : 'LLM: deterministic';
+    renderPaperAccount(h.paper_account);
+    const gates = h.execution_safety.why_not_live || [];
+    $('safety-gates-list').innerHTML = `
+      <div class="pill safe" style="margin-bottom:8px;">Live trading: ${h.execution_safety.live_enabled ? 'ENABLED' : 'LOCKED (SAFE)'}</div>
+      <div class="mono" style="font-size:12px; color:var(--muted);">
+        ${gates.map((g) => `<div style="margin:4px 0;">• ${esc(g)}</div>`).join('')}
+      </div>`;
+    // Auto-run an initial backtest & decision inspection so the UI opens alive!
+    await runBacktest();
+  } catch (e) {
+    showError('Failed to connect to local AgenticTrading server: ' + e.message);
+  }
+}
+init();
+</script>
+</body>
+</html>

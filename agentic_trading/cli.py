@@ -501,6 +501,89 @@ def cmd_evaluate(args) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# fast-sim (L2 microstructure & passive market-making replay)
+# --------------------------------------------------------------------------- #
+def cmd_fast_sim(args) -> int:
+    from .microstructure import (
+        L2Recorder,
+        L2ReplayEngine,
+        L2SimConfig,
+        QuoteConfig,
+        SlowPlaneEnvelope,
+        SyntheticL2Generator,
+    )
+
+    symbol = str(args.symbol or "BTC-USD").strip().upper()
+    if args.l2_file:
+        events = L2Recorder(args.l2_file).load_events()
+        source = args.l2_file
+    else:
+        events = SyntheticL2Generator(
+            symbol=symbol,
+            vol_annual=args.vol,
+            half_spread_bps=args.book_spread,
+            informed_jump_prob=args.jump_prob,
+            seed=args.seed,
+        ).generate(n_steps=args.steps)
+        source = f"synthetic_l2 ({args.steps} ticks)"
+
+    if not events:
+        print("error: no L2 events loaded")
+        return 2
+
+    sim_cfg = L2SimConfig(
+        initial_cash=args.cash,
+        maker_fee_bps=args.maker_fee_bps,
+        latency_ms=args.latency_ms,
+    )
+    quote_cfg = QuoteConfig(
+        base_half_spread_bps=args.half_spread,
+        risk_aversion_gamma=args.gamma,
+        ofi_alpha_bps=args.ofi_bps,
+        order_size_notional=args.order_size,
+        max_inventory_notional=args.max_inventory,
+    )
+    envelope = SlowPlaneEnvelope(
+        symbol=symbol,
+        asof=events[0].ts,
+        alpha_bias_bps=args.alpha_bias,
+        spread_multiplier=args.spread_mult,
+        max_inventory_notional=args.max_inventory,
+        halt_new_risk=bool(args.halt),
+        reason="cli fast-sim envelope",
+    )
+    res = L2ReplayEngine(sim_cfg, quote_cfg).run(
+        events, symbol=symbol, initial_envelope=envelope
+    )
+    _section(f"Fast Microstructure Replay: {symbol} ({source})")
+    _kv("ending_equity", f"${res.ending_equity:,.2f}  (PnL {res.total_pnl:+,.2f})")
+    _kv("realised / unrealised", f"${res.realized_pnl:+,.2f} / ${res.unrealized_pnl:+,.2f}")
+    _kv("fees (+cost / -rebate)", f"${res.total_fees:+,.2f}  (volume ${res.volume_traded:,.0f})")
+    _kv("fills / quote_updates", f"{res.num_fills} / {res.quote_updates}")
+    _kv("avg_spread_capture", f"{res.avg_spread_capture_bps:+.2f} bps")
+    _kv("markout +1s / +10s / +60s",
+        f"{res.markout_1s_bps:+.2f} / {res.markout_10s_bps:+.2f} / {res.markout_60s_bps:+.2f} bps")
+    _kv("max_inventory / maxDD", f"${res.max_inventory_notional:,.0f} / {res.max_drawdown:.2%}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# ui (interactive local workbench)
+# --------------------------------------------------------------------------- #
+def cmd_ui(args) -> int:
+    from .ui.server import serve_ui
+
+    cfg = _load(args)
+    return serve_ui(
+        cfg,
+        host=args.host,
+        port=args.port,
+        offline=bool(getattr(args, "offline", False)),
+        open_browser=not bool(getattr(args, "no_browser", False)),
+    )
+
+
+# --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
@@ -594,6 +677,34 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-duplicate-bars", action="store_true",
                     help="skip re-deciding when the latest closed bar was already processed")
     sp.set_defaults(func=cmd_live)
+
+    sp = sub.add_parser("fast-sim", help="run L2 microstructure & passive market-making replay")
+    sp.add_argument("--symbol", default="BTC-USD")
+    sp.add_argument("--l2-file", default=None, help="optional recorded JSONL L2 file")
+    sp.add_argument("--steps", type=int, default=600)
+    sp.add_argument("--cash", type=float, default=10_000.0)
+    sp.add_argument("--latency-ms", type=float, default=25.0)
+    sp.add_argument("--maker-fee-bps", type=float, default=-0.5)
+    sp.add_argument("--half-spread", type=float, default=4.0)
+    sp.add_argument("--gamma", type=float, default=0.50)
+    sp.add_argument("--ofi-bps", type=float, default=3.0)
+    sp.add_argument("--order-size", type=float, default=500.0)
+    sp.add_argument("--max-inventory", type=float, default=3_000.0)
+    sp.add_argument("--book-spread", type=float, default=2.0)
+    sp.add_argument("--vol", type=float, default=0.55)
+    sp.add_argument("--jump-prob", type=float, default=0.015)
+    sp.add_argument("--alpha-bias", type=float, default=0.0)
+    sp.add_argument("--spread-mult", type=float, default=1.0)
+    sp.add_argument("--halt", action="store_true")
+    sp.add_argument("--seed", type=int, default=42)
+    sp.set_defaults(func=cmd_fast_sim)
+
+    sp = sub.add_parser("ui", help="launch the interactive local web workbench")
+    common(sp)
+    sp.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    sp.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765)")
+    sp.add_argument("--no-browser", action="store_true", help="do not auto-open browser")
+    sp.set_defaults(func=cmd_ui)
     return p
 
 

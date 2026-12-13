@@ -4,7 +4,7 @@ SYMBOL ?= BTC-USD
 START ?= 2024-01-01
 END ?= 2025-11-01
 
-.PHONY: help setup test doctor backtest evaluate analyze offline clean
+.PHONY: help setup test doctor backtest evaluate analyze offline ui clean
 
 help:
 	@echo "make setup      - create .venv and install dependencies"
@@ -14,6 +14,7 @@ help:
 	@echo "make evaluate   - multi-regime table vs buy & hold (reports/regimes.md)"
 	@echo "make analyze    - one auditable decision for the latest bar"
 	@echo "make offline    - offline backtest on synthetic data (no network)"
+	@echo "make ui         - launch the interactive local web workbench"
 	@echo "make clean      - remove caches and reports"
 
 setup:
@@ -39,6 +40,9 @@ analyze:
 
 offline:
 	$(PY) -m agentic_trading backtest --config $(CONFIG) --symbol $(SYMBOL) --offline --out reports
+
+ui:
+	$(PY) -m agentic_trading ui --config $(CONFIG)
 
 clean:
 	rm -rf reports data_cache .pytest_cache
