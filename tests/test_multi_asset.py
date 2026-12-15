@@ -28,10 +28,13 @@ from agentic_trading.contracts import (
     UniverseDecision,
 )
 from agentic_trading.evaluation import (
+    RegimeWindow,
     compute_ic,
     cost_sensitivity,
     deflated_sharpe,
+    evaluate_grid,
     factor_attribution,
+    render_diagnostics,
 )
 
 UTC = timezone.utc
@@ -276,3 +279,39 @@ def test_statistical_evaluation_helpers() -> None:
     )
     assert [row["cost_bps"] for row in sweep] == [0.0, 25.0, 60.0]
     assert sweep[0]["total_return"] >= sweep[-1]["total_return"] - 1e-9
+
+
+def test_evaluate_grid_exposes_statistical_diagnostics() -> None:
+    """CLI evaluate must report DSR, attribution, IC and cost sweep per row."""
+    app_cfg = AppConfig()
+    app_cfg.llm.enabled = "off"
+    app_cfg.data.allow_network = False
+    app_cfg.backtest.warmup_bars = 60
+    bars = _series_bars(160, drift=0.001, vol=0.01, seed=5)
+
+    class _FakeService:
+        last_provider = "synthetic"
+
+        def history(self, symbol, start, end, timeframe="1d"):
+            return bars
+
+    window = RegimeWindow("unit", bars[0].ts, bars[-1].ts + timedelta(days=1))
+    rows = evaluate_grid(
+        app_cfg, symbols=["BTC-USD"], windows=[window], service=_FakeService(),
+        n_trials=4, cost_sweep=True, bps_grid=(0.0, 25.0),
+    )
+    assert len(rows) == 1
+    r = rows[0]
+    assert 0.0 <= r.dsr <= 1.0
+    assert r.n_trials == 4
+    assert r.sr_benchmark > 0.0
+    assert r.beta == pytest.approx(r.beta)  # finite
+    assert r.alpha_annual == pytest.approx(r.alpha_annual)
+    assert r.r_squared >= 0.0
+    assert r.ic_n > 50
+    assert 0.0 <= r.ic_t_stat * r.ic_t_stat  # finite t-statistic
+    assert [c["cost_bps"] for c in r.cost_rows] == [0.0, 25.0]
+    assert r.cost_rows[0]["total_return"] >= r.cost_rows[-1]["total_return"] - 1e-9
+
+    md = render_diagnostics(rows)
+    assert "DSR" in md and "IC t-stat" in md and "Cost sensitivity" in md

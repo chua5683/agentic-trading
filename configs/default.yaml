@@ -38,6 +38,8 @@ risk:
   allow_short: false
   max_bars_hold: 0
   cooldown_bars_after_stop: 2
+  atr_stop_mult: 0.0            # >0 enables a volatility-scaled ATR stop (e.g. 2.5)
+  max_tail_risk_prob: 0.0       # >0 scales/blocks new risk when Polymarket tail_risk spikes
 
 agents:
   analyst_names: ["technical", "momentum", "mean_reversion", "risk"]
@@ -54,6 +56,10 @@ backtest:
   risk_free_rate: 0.04
   periods_per_year: 365
   allow_short: false
+  trade_at: "close"             # "close" | "next_open"
+  context_bars: null            # null -> full prefix; int -> sliding window for agents
+  intrabar_stops: false         # simulate stops against bar high/low
+  exclude_warmup_from_metrics: false
 
 execution:
   # Safety-first defaults: nothing can reach a real venue until you opt in twice.
@@ -76,3 +82,17 @@ execution:
   symbol_allowlist: []      # empty -> use data.universe
   audit_log_path: "reports/orders.jsonl"
   kill_switch_file: "STOP_TRADING"
+  # Paths below are relative to the working directory (run from the repo root).
+  live_state_path: "reports/live_state.json"       # live/paper loop continuity
+  state_db_path: "reports/runtime_state.sqlite3"   # SQLite WAL state store
+  paper_state_path: ""                             # optional JSON persistence for PaperBroker
+  limit_collar_bps: 0.0                            # >0 sends a marketable LIMIT collar vs bare MARKET
+
+signals:
+  # External point-in-time signals (Polymarket). Off by default; keyless when on.
+  enabled: false
+  polymarket_enabled: true
+  polymarket_min_liquidity: 10000
+  polymarket_max_markets: 12
+  cache_dir: "data_cache/signals"
+  timeout_s: 20

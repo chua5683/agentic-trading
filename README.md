@@ -7,6 +7,10 @@ journalled so it can be replayed.
 It runs with no API keys and no network (deterministic analysts + synthetic
 market data), upgrades to LLM reasoning when you give it a key, and can place
 paper or real orders through **Robinhood's official Agentic Trading MCP server**.
+It has grown from a single-asset agent loop into five layers: a **workbench UI**,
+**multi-asset cross-sectional portfolios**, **keyless Polymarket signals**,
+**stateful live/paper execution**, and a **fast L2 microstructure engine** under
+the slow agent plane.
 
 ```
 $ python -m agentic_trading backtest --symbol BTC-USD --start 2024-01-01 --out reports
@@ -54,6 +58,23 @@ make backtest SYMBOL=BTC-USD START=2024-01-01 END=2025-11-01
 
 # 4. one auditable decision for the latest bar
 make analyze SYMBOL=BTC-USD
+
+# 5. interactive local workbench (paper-only, binds 127.0.0.1:8765)
+make ui
+```
+
+More, no key needed:
+
+```bash
+# multi-asset cross-sectional portfolio backtest (offline synthetic with --offline)
+python -m agentic_trading portfolio-backtest --symbols BTC-USD ETH-USD SOL-USD \
+  --start 2024-01-01 --end 2025-01-01 --strategy xsec
+
+# multi-regime evaluation + statistical diagnostics (DSR, IC, attribution, cost sweep)
+python -m agentic_trading evaluate --n-trials 5 --cost-sweep
+
+# synthetic L2 microstructure / passive market-making replay
+python -m agentic_trading fast-sim --steps 400
 ```
 
 Reports are self-contained HTML (inline SVG chart, no CDN/JS), Markdown, and raw
@@ -90,6 +111,19 @@ model hallucination can raise a position above `risk.max_position_weight`.
 
 Try it: `tests/test_risk.py` feeds the gate a hostile 90%-weight, low-confidence,
 short-selling proposal and asserts what comes back.
+
+---
+
+## Beyond the single-asset loop
+
+| layer | what it does | where |
+|---|---|---|
+| **Multi-asset portfolios** | `CrossSectionalMomentumStrategy`: slow 180-bar cross-sectional momentum (7-bar skip), inverse-vol weighting, correlation cap, ATR stop and tail-risk overlay; benchmarked against equal weight. Sells run before buys and fills can be at `next_open`. | `agents/cross_sectional.py`, `backtest/multi_asset.py` |
+| **External signals** | Keyless Polymarket Gamma + CLOB feeds turned into causal, point-in-time signals (`asof <= query`). Off by default (`signals.enabled: false`); cached under `data_cache/signals`. | `data/polymarket.py`, `data/signals.py` |
+| **Stateful execution** | `LiveRunner` persists peak equity, bars held, last bar and strategy state across restarts (atomic JSON `LiveStateStore`; a SQLite WAL `RuntimeStateStore` lives in `state.py`), reconciles orders, and paper-trades through the same path. Live gates are unchanged. | `live.py`, `state.py` |
+| **Statistical diagnostics** | IC with t-stat, deflated Sharpe (multiple-testing haircut), factor attribution (alpha/beta/R²/correlation) and a per-side cost-sensitivity sweep — wired into `evaluate`. | `evaluation.py` |
+| **Fast L2 plane** | L2 order-book features (microprice, imbalance, OFI, signed flow, lead-lag), an Avellaneda–Stoikov quoter under a slow-plane envelope, an L2 replay engine (latency, queue position, passive fills, +1s/+10s/+60s markouts) and Coinbase/Hyperliquid L2 feeds with a dead-man switch. | `microstructure/` |
+| **Workbench UI** | Local, paper-only workbench bound to `127.0.0.1:8765`: backtest lab, multi-asset portfolio, decision + Polymarket signals, paper trading + safety, fast microstructure/MM. | `ui/` |
 
 ---
 
@@ -165,9 +199,13 @@ touch STOP_TRADING     # instantly halt all order submission
 |---|---|
 | `doctor` | config, data-vendor probe, LLM status, broker + live-gate report |
 | `backtest --symbol X --start Y --end Z --out reports` | leakage-free replay + metrics vs buy-and-hold |
+| `portfolio-backtest --symbols A B C --strategy xsec` | multi-asset cross-sectional replay vs equal weight |
 | `analyze --symbol X [--asof DATE] [--json]` | one decision, every agent's reasoning shown |
 | `broker` | broker account, positions and quotes |
-| `live [--paper] [--once] [--max-iterations N]` | the decision → risk → execution loop |
+| `evaluate [--n-trials N] [--cost-sweep] [--out report.md]` | multi-regime table + statistical diagnostics (DSR, IC, attribution, cost sweep) |
+| `live [--paper] [--once] [--max-iterations N]` | the stateful decision → risk → execution loop |
+| `fast-sim [--steps N]` | synthetic L2 microstructure / passive market-making replay |
+| `ui` | local paper-only workbench (`127.0.0.1:8765`) |
 
 Common flags: `--config`, `--offline` (synthetic data, no network), `--timeframe`.
 
@@ -253,6 +291,16 @@ config alone rather than overfit it.
   is a better signal, not more agents. The LLM layer is measurable against this
   baseline precisely because the baseline never disappears.
 
+### Cross-sectional experiment (research)
+
+The bridge from "weak single-asset edge" to a real signal is measured in
+[docs/ALPHA.md](docs/ALPHA.md): 33 assets, weekly rebalance, 20 bps per side,
+in-sample 2022-06→2024-10 and out-of-sample from 2024-11. Slow 180-day momentum
+generalised (`k=5` OOS Sharpe 0.71, CAGR 59%, maxDD 59%; `k=3` OOS Sharpe 0.78,
+CAGR 70%, maxDD 56%), while the fast 30-day variant decayed (IS Sharpe 0.83 →
+OOS 0.43). Attribution vs equal weight: beta 0.98, correlation 0.86 — most of
+the return is beta. The universe is today's listed set (survivorship bias), so
+these are optimistic research numbers, not a deployable edge.
 
 ---
 
@@ -262,17 +310,27 @@ config alone rather than overfit it.
 agentic_trading/
   contracts.py      frozen shared types + the two Protocol seams
   config.py         typed YAML config, env overrides, live-trading gates
-  cli.py            doctor / backtest / analyze / broker / live
-  data/             providers (Coinbase, Yahoo, TwelveData, synthetic), cache,
+  cli.py            doctor / backtest / portfolio-backtest / analyze / broker /
+                    evaluate / live / fast-sim / ui
+  state.py          SQLite WAL runtime state store (peak equity, last bar, ...)
+  live.py           stateful live/paper runner with restart continuity
+  data/             providers (Coinbase, Yahoo, TwelveData, synthetic),
+                    Polymarket Gamma+CLOB, point-in-time SignalStore, cache,
                     causal indicators, MarketDataService
-  agents/           llm client, analysts, debate, trader, risk gate, pipeline
-  backtest/         engine, metrics, markdown+HTML reports
+  agents/           llm client, analysts, debate, trader, risk gate, pipeline,
+                    cross-sectional momentum strategy
+  backtest/         engine, metrics, multi-asset engine, markdown+HTML reports
   brokers/          MCP client, Robinhood adapter, paper broker, execution, audit
+  evaluation.py     multi-regime grid, IC, deflated Sharpe, attribution, cost sweep
+  microstructure/   L2 orderbook features, Avellaneda-Stoikov quoter, replay,
+                    exchange feeds, fast execution loop
+  ui/               zero-dependency local workbench (HTTP API + static page)
 docs/
   RESEARCH.md       landscape of agentic trading projects on GitHub
   ARCHITECTURE.md   design, seams, leakage guarantee, safety model
+  ALPHA.md          honest roadmap from "works" to "has edge" + measured xsec experiment
   ROBINHOOD.md      how to connect the Robinhood MCP
-tests/              222 tests; every safety claim above is asserted
+tests/              275 tests; every safety claim above is asserted
 ```
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first, then
@@ -288,7 +346,9 @@ Chosen for what actually works keyless, verified in this environment:
 
 | provider | asset class | auth | note |
 |---|---|---|---|
-| Coinbase Exchange | crypto | none | primary; paginated OHLCV |
+| Coinbase Exchange | crypto | none | primary; paginated OHLCV + L2 depth for the fast plane |
+| Hyperliquid | crypto | none | L2 order-book feed for the fast plane |
+| Polymarket (Gamma + CLOB) | prediction markets | none | causal external signals, off by default |
 | Twelve Data | equities | API key | free tier |
 | Yahoo Finance | equities | none | often rate-limited (HTTP 429) — degrades gracefully |
 | synthetic | any | none | deterministic GBM; offline tests and demos |
@@ -308,7 +368,10 @@ make offline       # end-to-end with zero network dependency
 The suite asserts the claims in this README rather than describing them:
 no-lookahead in the engine, causality in the indicator frame, the risk gate's
 domain boundaries, `dry_run` never reaching `broker.submit_order`, and MCP
-parsing against a fake transport.
+parsing against a fake transport. Additional suites cover the multi-asset
+portfolio engine, the stateful live runner and SQLite store, Polymarket
+point-in-time signals, statistical diagnostics, the microstructure
+orderbook/quoter/replay, and the workbench API.
 
 ---
 

@@ -475,7 +475,9 @@ def cmd_portfolio_backtest(args) -> int:
 # evaluate (multi-regime)
 # --------------------------------------------------------------------------- #
 def cmd_evaluate(args) -> int:
-    from .evaluation import DEFAULT_WINDOWS, evaluate_grid, render_table
+    from .evaluation import (
+        DEFAULT_WINDOWS, evaluate_grid, render_diagnostics, render_table,
+    )
 
     cfg = _load(args)
     if getattr(args, "trade_at", None):
@@ -485,16 +487,25 @@ def cmd_evaluate(args) -> int:
     if getattr(args, "intrabar_stops", False):
         cfg.backtest.intrabar_stops = True
     symbols = args.symbols or cfg.data.universe
+    n_trials = max(1, int(getattr(args, "n_trials", 1) or 1))
+    cost_sweep = bool(getattr(args, "cost_sweep", False))
+    bps_grid = tuple(getattr(args, "cost_bps", None) or (0.0, 10.0, 30.0, 60.0))
     _section(f"Multi-regime evaluation: {len(symbols)} symbol(s) x "
-             f"{len(DEFAULT_WINDOWS)} windows (trade_at={cfg.backtest.trade_at})")
-    rows = evaluate_grid(cfg, symbols=symbols)
-    table = render_table(rows, title=f"{cfg.data.timeframe} bars ({cfg.backtest.trade_at})")
+             f"{len(DEFAULT_WINDOWS)} windows (trade_at={cfg.backtest.trade_at}, "
+             f"n_trials={n_trials}{', cost_sweep' if cost_sweep else ''})")
+    rows = evaluate_grid(
+        cfg, symbols=symbols, n_trials=n_trials,
+        cost_sweep=cost_sweep, bps_grid=bps_grid,
+    )
+    title = f"{cfg.data.timeframe} bars ({cfg.backtest.trade_at})"
+    report = (render_table(rows, title=title) + "\n"
+              + render_diagnostics(rows, title=f"{title} — statistical diagnostics"))
     print()
-    print(table)
+    print(report)
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(table, encoding="utf-8")
+        out.write_text(report, encoding="utf-8")
         _section("Written")
         _kv("markdown", str(out))
     return 0
@@ -655,10 +666,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("evaluate", help="multi-regime evaluation vs buy & hold")
     common(sp)
     sp.add_argument("--symbols", nargs="*", default=None)
-    sp.add_argument("--out", default=None, help="write the markdown table here")
+    sp.add_argument("--out", default=None, help="write the markdown report here")
     sp.add_argument("--trade-at", choices=["close", "next_open"], default=None)
     sp.add_argument("--context-bars", type=int, default=None)
     sp.add_argument("--intrabar-stops", action="store_true")
+    sp.add_argument("--n-trials", type=int, default=1,
+                    help="trials for the Deflated Sharpe multiple-testing haircut")
+    sp.add_argument("--cost-sweep", action="store_true",
+                    help="run a per-side cost sensitivity sweep for every row")
+    sp.add_argument("--cost-bps", nargs="+", type=float, default=None,
+                    help="cost grid in bps for --cost-sweep (default: 0 10 30 60)")
     sp.set_defaults(func=cmd_evaluate)
 
     sp = sub.add_parser("live", help="decision -> risk -> execution loop (paper by default)")

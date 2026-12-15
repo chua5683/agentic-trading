@@ -13,10 +13,11 @@ printed just as prominently as anything it wins.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
 
+from .backtest.metrics import period_returns
 from .config import AppConfig
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "EvalRow",
     "evaluate_grid",
     "render_table",
+    "render_diagnostics",
     "compute_ic",
     "deflated_sharpe",
     "factor_attribution",
@@ -81,6 +83,18 @@ class EvalRow:
     exposure: float
     num_trades: float
     risk_vetoes: float
+    # Statistical diagnostics computed per row (see evaluate_grid).
+    dsr: float = 0.0
+    sr_benchmark: float = 0.0
+    n_trials: int = 1
+    beta: float = 0.0
+    alpha_annual: float = 0.0
+    r_squared: float = 0.0
+    correlation: float = 0.0
+    ic: float = 0.0
+    ic_t_stat: float = 0.0
+    ic_n: float = 0.0
+    cost_rows: list[dict[str, float]] = field(default_factory=list)
 
     @property
     def beats(self) -> bool:
@@ -92,8 +106,17 @@ def evaluate_grid(
     symbols: Sequence[str] | None = None,
     windows: Sequence[RegimeWindow] | None = None,
     service=None,
+    *,
+    n_trials: int = 1,
+    cost_sweep: bool = False,
+    bps_grid: Sequence[float] = (0.0, 10.0, 30.0, 60.0),
 ) -> list[EvalRow]:
-    """Run the configured strategy across every (symbol, window) pair."""
+    """Run the configured strategy across every (symbol, window) pair.
+
+    Every row also carries the statistical diagnostics that used to be
+    UI-only (Deflated Sharpe, factor attribution, signal IC), and optionally
+    the full per-row cost-sensitivity sweep.
+    """
     from .agents.pipeline import build_strategy
     from .backtest.engine import BacktestEngine
     from .data.service import make_service
@@ -123,6 +146,51 @@ def evaluate_grid(
                 risk_free_rate=cfg.backtest.risk_free_rate,
             )
             m = result.metrics
+
+            # --- Statistical diagnostics (mirrors ui/server.py's backtest) --- #
+            eq_curve = result.equity_curve
+            bm_curve = result.benchmark_curve
+            if cfg.backtest.exclude_warmup_from_metrics:
+                eq_curve = eq_curve[cfg.backtest.warmup_bars:]
+                bm_curve = bm_curve[cfg.backtest.warmup_bars:]
+            strat_rets = period_returns([v for _, v in eq_curve])
+            bm_rets = period_returns([v for _, v in bm_curve])
+            dsr = deflated_sharpe(
+                strat_rets, n_trials=n_trials,
+                rf=cfg.backtest.risk_free_rate,
+                periods=cfg.backtest.periods_per_year,
+            )
+            attr = factor_attribution(
+                strat_rets, bm_rets, periods=cfg.backtest.periods_per_year,
+            )
+            # Time-series signal IC: consensus net_score vs next-bar return.
+            ic_signals: list[float] = []
+            ic_fwd: list[float] = []
+            for j, d in enumerate(result.decisions):
+                i = cfg.backtest.warmup_bars + j
+                if i + 1 >= len(bars):
+                    break
+                prev_close = float(bars[i].close)
+                next_close = float(bars[i + 1].close)
+                if prev_close <= 0:
+                    continue
+                ns = getattr(d.debate, "net_score", None) if d.debate is not None else None
+                if ns is None:
+                    ns = d.target_weight
+                ic_signals.append(float(ns))
+                ic_fwd.append(next_close / prev_close - 1.0)
+            ic_stats = compute_ic(ic_signals, ic_fwd)
+
+            cost_rows: list[dict[str, float]] = []
+            if cost_sweep:
+                cost_rows = cost_sensitivity(
+                    bars, lambda: build_strategy(cfg), symbol,
+                    cfg.backtest.to_contract(), bps_grid=bps_grid,
+                    timeframe=cfg.data.timeframe,
+                    periods_per_year=cfg.backtest.periods_per_year,
+                    risk_free_rate=cfg.backtest.risk_free_rate,
+                )
+
             rows.append(EvalRow(
                 symbol=symbol, window=w.name, note=w.note, bars=len(bars),
                 provider=getattr(svc, "last_provider", "?"),
@@ -135,6 +203,12 @@ def evaluate_grid(
                 benchmark_max_drawdown=m["benchmark_max_drawdown"],
                 exposure=m["exposure"], num_trades=m["num_trades"],
                 risk_vetoes=m["risk_vetoes"],
+                dsr=dsr["dsr"], sr_benchmark=dsr["sr_benchmark"],
+                n_trials=max(1, int(n_trials)),
+                beta=attr["beta"], alpha_annual=attr["alpha_annual"],
+                r_squared=attr["r_squared"], correlation=attr["correlation"],
+                ic=ic_stats["ic"], ic_t_stat=ic_stats["t_stat"],
+                ic_n=ic_stats["n"], cost_rows=cost_rows,
             ))
     return rows
 
@@ -194,6 +268,48 @@ def render_table(rows: Sequence[EvalRow], title: str = "Multi-regime evaluation"
     out.append("")
     out.append("> Single-window results are not evidence. Read the spread across "
                "regimes, and note that none of this is investment advice.")
+    return "\n".join(out) + "\n"
+
+
+def render_diagnostics(
+    rows: Sequence[EvalRow], title: str = "Statistical diagnostics"
+) -> str:
+    """Markdown diagnostics table: DSR, factor attribution, signal IC, cost sweep."""
+    if not rows:
+        return f"## {title}\n\n_no results_\n"
+
+    out: list[str] = [f"## {title}", ""]
+    out.append("| symbol | window | sharpe | DSR | SR(null) | beta | alpha ann | R² | "
+               "IC | IC t-stat | IC n |")
+    out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        out.append(
+            f"| {r.symbol} | {r.window} | {r.sharpe:+.2f} | {r.dsr:.0%} "
+            f"| {r.sr_benchmark:+.2f} | {r.beta:+.2f} | {r.alpha_annual:+.1%} "
+            f"| {r.r_squared:.2f} | {r.ic:+.3f} | {r.ic_t_stat:+.2f} "
+            f"| {r.ic_n:.0f} |"
+        )
+    out += ["", (
+        "> DSR = probability the observed Sharpe exceeds the expected maximum "
+        f"from {rows[0].n_trials} trial(s) of pure noise. IC = Spearman rank "
+        "correlation between consensus net_score and the next bar's close-to-close "
+        "return. Alpha/beta are OLS against the same buy-and-hold benchmark."
+    )]
+
+    if any(r.cost_rows for r in rows):
+        out += ["", "### Cost sensitivity (per-side total cost, bps)", "",
+                "| symbol | window | cost bps | return | cagr | sharpe | maxDD | trades |",
+                "|---|---|---:|---:|---:|---:|---:|---:|"]
+        for r in rows:
+            for c in r.cost_rows:
+                out.append(
+                    f"| {r.symbol} | {r.window} | {c['cost_bps']:.0f} "
+                    f"| {c['total_return']:+.1%} | {c['cagr']:+.1%} "
+                    f"| {c['sharpe']:+.2f} | {c['max_drawdown']:.1%} "
+                    f"| {c['num_trades']:.0f} |"
+                )
+
+    out.append("")
     return "\n".join(out) + "\n"
 
 
